@@ -1,0 +1,15 @@
+{
+  "name": "kufar-apple-watchlist",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "start": "node --env-file-if-exists=.env main.js",
+    "login": "node main.js login",
+    "check": "node main.js check",
+    "setup": "node main.js setup"
+  },
+  "dependencies": { "playwright-core": "1.66.1" }
+}

@@ -1,0 +1,329 @@
+import { chromium } from 'playwright-core';
+import { route, isKufar } from './network.js';
+import { resolve } from 'node:path';
+import { mkdirSync } from 'node:fs';
+
+const equal = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+const write = 'button[data-name="write_button"]:visible,button[data-cy$="-btn-write"]:visible';
+export async function withChrome(fn, { visible = false, temporary = false } = {}) {
+  const link = await route();
+  let ctx, b;
+  try {
+    const opts = {
+      channel: 'chrome',
+      headless: !visible,
+      proxy: {
+        server: link.server,
+        bypass: '.google.com,.gstatic.com,.googleapis.com,.recaptcha.net,.hcaptcha.com,.cloudflare.com',
+      },
+      args: ['--disable-quic'],
+    };
+    if (temporary) {
+      b = await chromium.launch(opts);
+      ctx = await b.newContext({ locale: 'ru-RU' });
+    } else {
+      mkdirSync('.local', { recursive: true });
+      ctx = await chromium.launchPersistentContext(resolve('.local/chrome'), {
+        ...opts,
+        locale: 'ru-RU',
+      });
+    }
+    ctx.setDefaultTimeout(12500);
+    return await fn(ctx.pages()[0] || (await ctx.newPage()));
+  } finally {
+    await ctx?.close().catch(() => {});
+    await b?.close().catch(() => {});
+    await link.close();
+  }
+}
+async function cookies(page) {
+  const decline = page.getByRole('button', { name: 'Отказаться', exact: true });
+  await decline.click({ timeout: 2200 }).catch(() => {});
+}
+export function login() {
+  return withChrome(
+    async (p) => {
+      await p.goto('https://www.kufar.by/l', { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await cookies(p);
+      await p
+        .getByText('Войти', { exact: true })
+        .first()
+        .click({ timeout: 5000 })
+        .catch(() => {});
+      console.log('Войдите на Куфаре сами. После входа закройте окно этого Chrome.');
+      if (!p.isClosed()) await p.waitForEvent('close', { timeout: 0 });
+    },
+    { visible: true },
+  );
+}
+function onItem(page, item) {
+  const u = new URL(page.url());
+  return u.origin === 'https://www.kufar.by' && u.pathname === `/item/${item.id}`;
+}
+export async function openItem(page, item) {
+  if (!/^\d+$/.test(item.id)) throw Error('Неверный ID объявления');
+  const res = await page.goto('https://www.kufar.by/item/' + item.id, {
+    waitUntil: 'domcontentloaded',
+    timeout: 30000,
+  });
+  if (!res?.ok() || !onItem(page, item)) throw Error('Куфар не открыл объявление: ' + res?.status());
+  const title = await page.locator('h1').first().innerText();
+  if (equal(title) !== equal(item.title)) throw Error('Изменился заголовок объявления');
+  await cookies(page);
+  await page.locator(write).first().waitFor({ state: 'visible' });
+}
+// Keep DOM identities in the page: a locator re-resolved after a render could
+// silently switch from the listing composer to an unrelated open chat.
+const listingKeys = ['adid', 'listingid', 'itemid'];
+const sellerKeys = [
+  'seller',
+  'sellerid',
+  'recipient',
+  'recipientid',
+  'receiverid',
+  'accountid',
+  'toaccountid',
+];
+function watchComposer({ id, title, seller, message, listingKeys, sellerKeys }) {
+  const dialogs = 'dialog,[role=dialog],[aria-modal=true]';
+  const editors =
+    'textarea,[contenteditable=true],[contenteditable=""],[contenteditable="plaintext-only"],input[placeholder*="сообщен"],input[placeholder*="Сообщен"],input[name=message]';
+  const sent =
+    '[role=log],[data-message-id],[data-direction=outgoing],[data-cy*="message-text" i],[class*="messageBubble" i],[class*="outgoing" i]';
+  const visible = (el) => el.checkVisibility({ visibilityProperty: true }) && el.getClientRects().length;
+  const shown = (root, selector) => [...root.querySelectorAll(selector)].filter(visible);
+  const before = new Set(shown(document, `${dialogs},form,${editors}`));
+  function locate() {
+    const candidates = shown(document, editors).filter((el) => {
+      const root = el.closest(dialogs) || el.closest('form');
+      return root && !before.has(root) && !before.has(el);
+    });
+    if (!candidates.length) return null;
+    if (candidates.length !== 1) throw Error('Не удалось однозначно определить чат объявления');
+    const editor = candidates[0];
+    const form = editor.closest('form');
+    const root = editor.closest(dialogs) || form;
+    if ('form' in editor && editor.form !== form) throw Error('Изменилась форма объявления');
+    return { root, form, editor };
+  }
+  function button({ root, form }) {
+    const buttons = shown(form || root, 'button,input[type=submit]').filter((el) => {
+      if (el.form !== form || el.closest(dialogs) !== root.closest(dialogs)) return false;
+      const label = (el.ariaLabel || el.innerText || (el.tagName === 'INPUT' && el.value) || '').trim();
+      if (label) return /^отправить( сообщение)?$/i.test(label);
+      return (
+        /(?:^|[-_])send(?:$|[-_])/i.test(el.dataset.cy || '') || (form && el.matches('[type=submit]'))
+      );
+    });
+    if (buttons.length > 1) throw Error('Не удалось определить кнопку отправки');
+    return buttons[0];
+  }
+  const normalize = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  function context({ root, form }) {
+    const ads = [],
+      sellers = [];
+    function field(name, value) {
+      const key = name.replace(/[-_]/g, '').toLowerCase();
+      if (listingKeys.includes(key)) ads.push(value);
+      if (sellerKeys.includes(key)) sellers.push(value);
+    }
+    let hasTitle = false;
+    for (const el of [root, ...root.querySelectorAll('*')]) {
+      const owner = el.closest('form');
+      if (el.closest(sent) || (owner && owner !== form) || el.closest(dialogs) !== root.closest(dialogs))
+        continue;
+      for (const [key, value] of Object.entries(el.dataset)) field(key, value);
+      if (el.closest(editors)) continue;
+      if (el.matches('input[name]')) field(el.name, el.value);
+      if (el.matches('form[action],button[formaction],input[formaction]')) {
+        const action = new URL(el.formAction || el.action);
+        if (action.protocol !== 'https:' || !/(^|\.)kufar\.by$/.test(action.hostname))
+          throw Error('Изменилась форма объявления');
+        for (const [key, value] of action.searchParams) field(key, value);
+      }
+      if (el.matches('a[href]') && el.pathname.startsWith('/item/')) {
+        ads.push(el.origin === location.origin && el.pathname.match(/^\/item\/(\d+)\/?$/)?.[1]);
+      }
+      if (!el.matches('button') && !el.querySelector(`${sent},${editors}`) && visible(el))
+        hasTitle ||= normalize(el.innerText || '') === normalize(title);
+    }
+    if (
+      location.origin !== 'https://www.kufar.by' ||
+      location.pathname !== `/item/${id}` ||
+      normalize(document.querySelector('h1')?.innerText || '') !== normalize(title) ||
+      (!ads.length && !hasTitle) ||
+      ads.some((x) => x !== id) ||
+      sellers.some((x) => !seller || x !== String(seller))
+    )
+      throw Error('Не удалось подтвердить получателя объявления');
+    return JSON.stringify([ads, sellers, hasTitle]);
+  }
+  let chat, recipient, send, prior;
+  function evidence() {
+    const { root, editor } = chat;
+    const matches = new Set();
+    const success = /^(ваше )?сообщение (успешно )?отправлено[.!]?$/i;
+    for (const el of shown(document, '[role=status],[role=alert]')) {
+      if (
+        !el.closest(`${dialogs},form,[contenteditable],[role=log]`) &&
+        success.test(el.innerText?.trim())
+      )
+        matches.add('success');
+    }
+    for (const el of shown(root, '*')) {
+      if (el.contains(editor) || el.closest('input,textarea,[contenteditable],[role=textbox],button'))
+        continue;
+      if (el.closest(dialogs) !== root.closest(dialogs)) continue;
+      const text = el.innerText;
+      if (text === message && el.closest(sent)) matches.add('message');
+      if (success.test(text?.trim())) matches.add('success');
+    }
+    return matches;
+  }
+  function open() {
+    if (document.body.innerText.includes('Вход по коду')) throw Error('Нужен вход в Куфар: login.cmd');
+    chat = locate();
+    if (!chat) return null;
+    recipient = context(chat);
+    if (chat.root.innerText.includes(message)) throw Error('Предложение уже есть в чате');
+    return chat.editor;
+  }
+  function check() {
+    const current = locate();
+    if (
+      current?.root !== chat.root ||
+      current.form !== chat.form ||
+      current.editor !== chat.editor ||
+      context(chat) !== recipient ||
+      button(chat) !== send ||
+      send.matches(':disabled,[aria-disabled=true]') ||
+      (chat.editor.value ?? chat.editor.innerText) !== message
+    )
+      throw Error('Изменился чат объявления или текст сообщения');
+  }
+  return {
+    open,
+    ready: () => (send = button(chat)),
+    check,
+    click() {
+      // Validate and dispatch in one browser task, without locator retries.
+      check();
+      prior = evidence();
+      if (prior.has('message')) throw Error('Предложение уже есть в чате');
+      send.click();
+    },
+    confirmed() {
+      return [...evidence()].some((kind) => !prior.has(kind));
+    },
+  };
+}
+// Only interpret known fields, never substring-match IDs or search arbitrary
+// metadata for the offer. Keep repeated form fields so conflicts fail closed.
+async function matchesPost(request, item, message) {
+  const url = new URL(request.url());
+  if (
+    request.method() !== 'POST' ||
+    url.protocol !== 'https:' ||
+    !isKufar(url.hostname) ||
+    !/\/(?:messages?|conversations?|ad[-_]?reply|send[-_]?message)(?:\/send)?\/?$/i.test(url.pathname)
+  )
+    return false;
+  const type = request.headers()['content-type'] || '';
+  const fields = [];
+  if (type.startsWith('application/x-www-form-urlencoded')) {
+    fields.push(...new URLSearchParams(request.postData()));
+  } else if (type.startsWith('multipart/form-data')) {
+    const body = new Response(request.postDataBuffer(), { headers: { 'content-type': type } });
+    fields.push(...(await body.formData()));
+  } else {
+    function collect(obj) {
+      for (const [name, value] of Object.entries(obj)) {
+        if (
+          ['data', 'message', 'payload', 'content'].includes(name) &&
+          value &&
+          typeof value === 'object' &&
+          !Array.isArray(value)
+        )
+          collect(value);
+        else fields.push([name, value]);
+      }
+    }
+    collect(request.postDataJSON());
+  }
+  for (const [, kind, value] of url.pathname.matchAll(
+    /\/(ads?|items?|listings?|sellers?|recipients?)\/([^/]+)/gi,
+  )) {
+    fields.push([/^(seller|recipient)/i.test(kind) ? 'sellerId' : 'adId', decodeURIComponent(value)]);
+  }
+  let exact = false,
+    destination = false;
+  for (const [name, value] of [...fields, ...url.searchParams]) {
+    const key = name.replace(/[-_]/g, '').toLowerCase();
+    if (listingKeys.includes(key) || sellerKeys.includes(key)) {
+      const expected = listingKeys.includes(key) ? item.id : item.seller;
+      if (
+        !expected ||
+        !['string', 'number'].includes(typeof value) ||
+        String(value) !== String(expected)
+      )
+        return false;
+      destination = true;
+    } else if (['message', 'text', 'body', 'content', 'messagetext'].includes(key)) {
+      if (value !== message) return false;
+      exact = true;
+    }
+  }
+  return exact && destination;
+}
+export async function compose(page, item, message, authorize) {
+  await openItem(page, item);
+  const watch = await page.evaluateHandle(watchComposer, {
+    id: String(item.id),
+    title: item.title,
+    seller: item.seller,
+    message,
+    listingKeys,
+    sellerKeys,
+  });
+  await page.locator(write).first().click();
+  const editor = await page.waitForFunction((w) => w.open(), watch);
+  await editor.fill(message);
+  const send = await page.waitForFunction((w) => w.ready(), watch);
+  await send.click({ trial: true });
+  await watch.evaluate((w) => w.check());
+  if (!(await authorize())) throw Error('Отменено до отправки');
+  // Exclude responses to requests already in flight (e.g. draft autosave).
+  const started = new WeakSet();
+  const track = (request) => started.add(request);
+  page.on('request', track);
+  try {
+    const ack = page
+      .waitForResponse(async (response) => {
+        const req = response.request();
+        return (
+          started.has(req) &&
+          req.frame() === page.mainFrame() &&
+          (await matchesPost(req, item, message).catch(() => false))
+        );
+      })
+      .catch(() => null);
+    await watch.evaluate((w) => w.click());
+    const response = await ack;
+    if (!response?.ok()) throw Error('Нет подтверждения от сервера');
+    if (response.headers()['content-type']?.includes('json')) {
+      const result = await response.json().catch(() => null);
+      if (!result || result.error || result.success === false || result.ok === false)
+        throw Error('Нет подтверждения от сервера');
+    }
+  } finally {
+    page.off('request', track);
+  }
+  await page
+    .waitForFunction((w) => w.confirmed(), watch)
+    .catch(() => {
+      throw Error('Нет подтверждения в чате');
+    });
+}
+export function deliver(item, message, authorize) {
+  return withChrome((p) => compose(p, item, message, authorize));
+}

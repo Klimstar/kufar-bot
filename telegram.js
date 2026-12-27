@@ -1,0 +1,187 @@
+import { randomBytes } from 'node:crypto';
+import { createInterface } from 'node:readline/promises';
+import { Writable } from 'node:stream';
+import { writeFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Bot, safeError } from './bot.js';
+
+import { join } from 'node:path';
+const path = '.local/telegram.json';
+export function bindIdentity(botId, owner, dir = '.local') {
+  const marker = join(dir, 'identity.json');
+  const identity = JSON.stringify({ bot: String(botId), owner: String(owner) });
+  mkdirSync(dir, { recursive: true });
+  if (existsSync(marker)) {
+    if (readFileSync(marker, 'utf8') === identity) return;
+    throw Error('Эта папка связана с другим ботом или владельцем. Нужна отдельная папка.');
+  }
+  if (['state.sqlite', 'chrome'].some((f) => existsSync(join(dir, f))))
+    throw Error('Найдены данные без привязки к владельцу. Запуск отменён.');
+  writeFileSync(marker, identity, { flag: 'wx', mode: 0o600 });
+}
+export function freshUpdate(u, started, now = Math.floor(Date.now() / 1000)) {
+  const cb = u.callback_query,
+    m = cb?.message ?? u.message;
+  const command = (cb?.data ?? m?.text ?? '').trim().toLowerCase().split(/[\s@]/)[0];
+  if (['/stop', '/off', '/pause', '/cancel'].includes(command)) return true;
+  if (['/auto', '/confirm'].includes(command))
+    return Number.isInteger(m?.date) && m.date >= started && now - m.date <= 180 && m.date <= now + 10;
+  return !m?.date || now - m.date <= 300;
+}
+export function telegram(token, request = fetch) {
+  return async (method, params = {}) => {
+    let body;
+    try {
+      const res = await request(`https://api.telegram.org/bot${token}/${method}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(params),
+        redirect: 'error',
+        signal: AbortSignal.timeout(((params.timeout || 0) + 12) * 1000),
+      });
+      body = await res.json();
+    } catch {
+      throw Error('Telegram: нет связи с Bot API');
+    }
+    if (body?.ok !== true) throw Error(`Telegram: ${Number(body?.error_code) || 'ошибка ответа'}`);
+    return body.result;
+  };
+}
+export function config({ BOT_TOKEN, OWNER_ID }) {
+  if (
+    !/^\d{5,15}:[\w-]{25,100}$/.test(BOT_TOKEN) ||
+    !/^\d{1,16}$/.test(OWNER_ID) ||
+    !Number.isSafeInteger(+OWNER_ID) ||
+    +OWNER_ID < 1
+  )
+    throw Error('Настройте Telegram: запустите start.cmd');
+  return { BOT_TOKEN, OWNER_ID: +OWNER_ID };
+}
+export function ownerFrom(u, key) {
+  const m = u.message;
+  if (m?.chat?.type === 'private' && m.from?.id === m.chat.id && m.text === '/start ' + key)
+    return m.from.id;
+}
+export function buttons(items) {
+  return { inline_keyboard: items.map(([text, callback_data]) => [{ text, callback_data }]) };
+}
+export function local() {
+  if (process.env.BOT_TOKEN) return config(process.env);
+  return existsSync(path) ? config(JSON.parse(readFileSync(path, 'utf8'))) : null;
+}
+export async function setup() {
+  if (!process.stdin.isTTY) throw Error('Для настройки откройте start.cmd на компьютере.');
+  console.log(
+    'В Telegram откройте https://t.me/BotFather → /newbot. Используйте отдельного бота.\nВставьте его токен сюда и нажмите Enter. Ввод не отображается:',
+  );
+  const rl = createInterface({
+    input: process.stdin,
+    output: new Writable({
+      write(c, e, cb) {
+        cb();
+      },
+    }),
+    terminal: true,
+    historySize: 0,
+  });
+  let token;
+  try {
+    token = (await rl.question('')).trim();
+  } finally {
+    rl.close();
+  }
+  config({ BOT_TOKEN: token, OWNER_ID: 1 });
+  const api = telegram(token),
+    me = await api('getMe');
+  if ((await api('getWebhookInfo')).url)
+    throw Error('Бот уже подключён к другому сервису. Нужен отдельный бот.');
+  const key = randomBytes(16).toString('hex');
+  console.log(
+    `В течение 10 минут откройте ссылку и нажмите СТАРТ. Никому её не передавайте.\nhttps://t.me/${me.username}?start=${key}\nИли отправьте в личный чат @${me.username}: /start ${key}`,
+  );
+  const end = Date.now() + 600000;
+  let offset = 0;
+  while (Date.now() < end) {
+    for (const u of await api('getUpdates', {
+      offset,
+      timeout: 15,
+      allowed_updates: ['message', 'callback_query'],
+    })) {
+      offset = u.update_id + 1;
+      const owner = ownerFrom(u, key);
+      if (!owner) continue;
+      const data = config({ BOT_TOKEN: token, OWNER_ID: owner });
+      bindIdentity(me.id, owner);
+      writeFileSync(path, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
+      console.log('Владелец Telegram подтверждён.');
+      return data;
+    }
+  }
+  throw Error('Время привязки истекло. Запустите ещё раз.');
+}
+export async function run({ BOT_TOKEN, OWNER_ID }) {
+  const api = telegram(BOT_TOKEN);
+  const me = await api('getMe');
+  if ((await api('getWebhookInfo')).url) throw Error('У бота настроен webhook. Нужен отдельный бот.');
+  bindIdentity(me.id, OWNER_ID);
+  const started = Math.floor(Date.now() / 1000);
+  let lastPoll = 0,
+    stopped = false;
+  const notify = (text, items) =>
+    api('sendMessage', {
+      chat_id: OWNER_ID,
+      text,
+      link_preview_options: { is_disabled: true },
+      reply_markup: items ? buttons(items) : undefined,
+    });
+  const bot = new Bot({
+    file: '.local/state.sqlite',
+    owner: OWNER_ID,
+    notify,
+    healthy: () => !stopped && Date.now() - lastPoll < 30000,
+  });
+  const key = `tg:${me.id}:${OWNER_ID}`;
+  let offset = Number(bot.sql('SELECT value FROM meta WHERE key=?').get(key)?.value || 0);
+  console.log(`@${me.username} работает. Оставьте это окно открытым. Остановка: Ctrl+C.`);
+  await notify('Куфар подключён к Telegram. Реальная автоотправка отключена. /help', [
+    ['Новый поиск', '/new'],
+    ['Мои поиски', '/list'],
+  ]);
+  const timer = setInterval(() => bot.tick().catch((e) => console.error(safeError(e))), 1500);
+  process.once('SIGINT', () => {
+    stopped = true;
+    clearInterval(timer);
+    console.log('Останавливаю…');
+  });
+  while (!stopped) {
+    try {
+      const updates = await api('getUpdates', {
+        offset,
+        timeout: 10,
+        allowed_updates: ['message', 'callback_query'],
+      });
+      for (const u of updates) {
+        if (stopped) break;
+        offset = u.update_id + 1;
+        bot.sql('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key, String(offset));
+        if (u.callback_query)
+          api('answerCallbackQuery', { callback_query_id: u.callback_query.id }).catch(() => {});
+        if (!freshUpdate(u, started)) {
+          if (u.callback_query?.from?.id === OWNER_ID)
+            await notify('Кнопка устарела. Обновите список: /list');
+          continue;
+        }
+        await bot.receive(u);
+      }
+      lastPoll = Date.now();
+    } catch (e) {
+      lastPoll = 0;
+      console.error(safeError(e));
+      if (/401|409/.test(e.message)) {
+        clearInterval(timer);
+        throw Error('Проверьте токен и убедитесь, что не запущена вторая копия бота.');
+      }
+      await delay(5000);
+    }
+  }
+}
