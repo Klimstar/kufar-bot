@@ -42,12 +42,13 @@ function start(opts = {}) {
   return { bot, say, log, confirm };
 }
 const add = '/add iPhone 15 Pro | 1400';
-test('после трёх отправок за сутки даже новая кнопка не включает авто', async () => {
+test('после трёх отправок за сутки даже новая кнопка не включает авто', async (t) => {
+  let now=Date.now(); t.mock.method(Date,'now',()=>now);
   const { bot, say, confirm } = start();
   await say(add, '/auto 1 3');
   await confirm();
   assert.equal(bot.row(1).remaining, 3);
-  for (let i = 0; i < 4; i++) await bot.tick(true);
+  for (let i = 0; i < 4; i++) { await bot.tick(true); await bot.dispatch(); now+=300000; }
   assert.equal(bot.row(1).remaining, 0);
   assert.equal(bot.quota(), false);
   await say('/auto 1');
@@ -65,10 +66,12 @@ test('нет повтора при таймауте после клика', asyn
   await say(add, '/auto 1');
   await confirm();
   await bot.tick(true);
+  await bot.dispatch();
   assert.equal(bot.row(1).remaining, 0);
   await say('/auto 1');
   await confirm();
   await bot.tick(true);
+  await bot.dispatch();
   await say('/history');
   assert.match(log.at(-1), /неизвестно/);
   assert.equal(count, 1);
@@ -83,5 +86,6 @@ test('пошаговое добавление, перепроверка изме
   await confirm();
   assert.equal(bot.row(1).remaining, 1);
   await bot.tick();
+  await bot.dispatch();
   assert.equal(clicks, 0);
 });

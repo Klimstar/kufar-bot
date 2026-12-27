@@ -26,26 +26,49 @@ const words = (s) =>
 const contains = (text, key) => (' ' + words(text) + ' ').includes(' ' + words(key) + ' ');
 export const money = (n) =>
   String(Math.floor(n / 100)) + (n % 100 ? ',' + String(n % 100).padStart(2, '0') : '');
-function amount(s) {
+export function amount(s) {
   if (!/^\d{1,6}([.,]\d{1,2})?$/.test(s) || !(Number(s.replace(',', '.')) > 0))
     throw Error('Цена в BYN: например 1400 или 1400,50.');
   return Math.round(Number(s.replace(',', '.')) * 100);
+}
+// Keep the legacy middle slot for the buyer's offer. Only от/до filter listings.
+export function searchSource({model, price, minimum, maximum, filters}) {
+  const tail = [minimum && `от=${minimum}`, maximum && `до=${maximum}`, filters].filter(Boolean).join('; ');
+  if (!price && !tail) return model;
+  return [model, price || '-', tail].filter(Boolean).join(' | ');
 }
 export function rule(source) {
   const parts = source
     .trim()
     .split('|')
     .map((s) => s.trim());
-  const [query, price, ...tail] = parts;
+  const [query, second = '', ...tail] = parts;
+  const filtersOnly = /[=<>]/.test(second);
+  if (filtersOnly) tail.unshift(second);
   const q = normalizeModel(query);
   const family = Object.keys(families).find((k) => q === k || q.startsWith(k + ' '));
-  if (!family || query.length > 70 || !price || source.length > 500)
+  if (!family || query.length > 70 || source.length > 500)
     throw Error('Формат: iPhone 15 Pro | 1400 | память=128; город=Минск');
-  const offer=amount(price);
-  const {f,optional}=parseFilters(tail.join(';').split(';').filter(s=>s.trim()),clean,amount);
-  if (f.до && Math.max(offer, f.от || 0) > f.до)
-    throw Error('Верхняя граница ниже предложения или минимума.');
-  return { source, query: q, family, cat: families[family], offer, f, optional };
+  const offer = !second || second === '-' || filtersOnly ? null : amount(second);
+  const entries = tail.join(';').split(';').map(s=>s.trim()).filter(Boolean);
+  const {f,optional}=parseFilters(entries,clean,amount);
+  if (f.от != null && f.до != null && f.от > f.до)
+    throw Error('Минимальная цена объявления выше максимальной. Проверьте границы.');
+  const form = {
+    model: query, price: offer == null ? '' : money(offer),
+    minimum: f.от == null ? '' : money(f.от), maximum: f.до == null ? '' : money(f.до),
+    filters: entries.filter(s=>!/^(от|до)\s*=/i.test(s)).join('; '),
+  };
+  return { source, query: q, family, cat: families[family], offer, f, optional, form };
+}
+// Rendered active ads currently omit status entirely. If present, require a known live state.
+function unavailable(raw) {
+  const off = ['is_closed','closed','is_archived','archived','deleted','is_deleted','is_blocked','is_removed','removed','is_expired','expired','is_sold','sold','is_deactivated'];
+  const on = ['active','is_active','is_published','is_available'];
+  return off.some(k=>raw[k]!=null && ![false,0,'0','false'].includes(raw[k])) ||
+    on.some(k=>k in raw && ![true,1,'1','true'].includes(raw[k])) ||
+    ['status','ad_status','state'].some(k=>k in raw && !/^(active|published|available|live|open)$/i.test(String(raw[k]))) ||
+    /^(?:продано?|снято с продажи|не актуально|неактуально)$/i.test(String(raw.subject||'').trim());
 }
 export function ad(raw) {
   const p = Object.fromEntries(
@@ -55,11 +78,14 @@ export function ad(raw) {
     title = String(raw.subject || '').trim();
   return {
     id,
+    unavailable: unavailable(raw),
     title,
     url: `https://www.kufar.by/item/${id}`,
     seller: raw.account_id,
+    sellerName: String(raw.account_parameters?.find(field=>field.p==='name')?.v || '').trim(),
+    listingVersion: raw.message_id,
     cat: Number(raw.category),
-    price: Number(raw.price_byn),
+    price: raw.price_byn == null ? null : Number(raw.price_byn),
     company: raw.company_ad,
     own: raw.is_mine,
     type: raw.type,
@@ -74,12 +100,12 @@ function basic(r, a) {
   if (
     !/^\d+$/.test(a.id) ||
     !a.seller ||
+    a.unavailable ||
     a.own ||
     a.type !== 'sell' ||
     cat !== r.cat ||
-    !Number.isSafeInteger(price) ||
-    price < Math.max(f.от || 0, r.offer) ||
-    price > (f.до ?? Infinity)
+    !Number.isSafeInteger(price) || price <= 0 ||
+    price < (f.от ?? 0) || price > (f.до ?? Infinity)
   )
     return false;
   if (f.продавец !== 'все' && company !== (f.продавец === 'магазин')) return false;
@@ -211,8 +237,25 @@ export function match(r, a) {
   }
   return true;
 }
-export const offerText = (r, a) =>
-  `Здравствуйте! Рассмотрите, пожалуйста, ${money(r.offer)} BYN за «${a.title.replace(/\s+/g, ' ').slice(0, 100)}»?`;
+export const defaultTemplate = 'Здравствуйте! Рассмотрите, пожалуйста, {цена} BYN за «{название}»?';
+export const usesPrice = template => (template || defaultTemplate).includes('{цена}');
+export function validateTemplate(template) {
+  const text = template || defaultTemplate;
+  if (text.length > 1000 || !text.trim()) throw Error('Введите текст длиной от 1 до 1000 символов.');
+  if (/[{}]/.test(text.replace(/\{(цена|название)\}/g, '')))
+    throw Error('Неизвестная подстановка. Доступны {цена} и {название}.');
+  if (text.replaceAll('{название}', 'x'.repeat(100)).replaceAll('{цена}', '999999,99').length > 1500)
+    throw Error('Слишком много подстановок: сократите текст.');
+  return text;
+}
+export function offerText(r, a, template = '') {
+  const text = validateTemplate(template);
+  if (usesPrice(text) && r.offer == null)
+    throw Error('Для {цена} укажите цену предложения или задайте свой текст без этой подстановки.');
+  // Substitute once: a listing title must never be treated as a template.
+  return text.replace(/\{(цена|название)\}/g, (_, key) => key === 'название'
+    ? a.title.replace(/\s+/g, ' ').slice(0, 100) : money(r.offer));
+}
 let gate = Promise.resolve();
 function request(path) {
   const call = gate.then(() => getJSON(path));
@@ -228,7 +271,8 @@ export async function detail(id, get = request) {
 const regions = new Map(['брестская область','гомельская область','гродненская область','могилевская область','минская область','витебская область','минск'].map((name,i)=>[name,String(i+1)]));
 export function serverQuery(r){
   const {f}=r;
-  const query=new URLSearchParams({query:r.query,cat:r.cat,size:100,sort:'lst.d',prc:`r:${Math.max(r.offer,f.от||0)},${f.до??100000000000}`});
+  const query=new URLSearchParams({query:r.query,cat:r.cat,size:100,sort:'lst.d'});
+  if (f.от != null || f.до != null) query.set('prc', `r:${f.от ?? 0},${f.до ?? 100000000000}`);
   if(f.продавец==='частник'||f.продавец==='магазин')query.set('cmp',f.продавец==='частник'?'0':'1');
   if(f.состояние==='бу'||f.состояние==='новое')query.set('cnd',f.состояние==='бу'?'1':'2');
   if(regions.has(f.город))query.set('rgn',regions.get(f.город));

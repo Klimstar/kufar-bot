@@ -22,11 +22,13 @@ test('главное меню: настоящая постоянная клав�
   const kb = tg.buttons(last().keys);
   assert.equal(kb.is_persistent, true);
   assert.equal(kb.resize_keyboard, true);
-  assert.equal(kb.keyboard.length, 3);
+  assert.equal(kb.keyboard.length, 4);
   for (const [label, re] of [
     ['🔎 Новый поиск', /ищем/],
     ['📋 Мои поиски', /пока нет/],
     ['🕘 История', /Отправок нет/],
+    ['🔔 Уведомления', /Уведомления/],
+    ['⚙️ Лимит за 24 ч', /24 ч/],
     ['❓ Помощь', /фильтры/],
     ['🔄 Проверить', /активных поисков/i],
     ['⏹ Остановить всё', /остановлены/],
@@ -47,7 +49,7 @@ test('регистрация меню команд в личном чате вл
   assert.deepEqual(cmd.scope, { type: 'chat', chat_id: 7 });
   assert.deepEqual(
     cmd.commands.map((c) => c.command),
-    ['menu', 'new', 'models', 'list', 'scan', 'history', 'help', 'cancel', 'stop'],
+    ['menu', 'new', 'models', 'list', 'scan', 'history', 'notifications', 'daily', 'help', 'cancel', 'stop'],
   );
   assert.ok(
     calls.some(

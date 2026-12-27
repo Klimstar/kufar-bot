@@ -15,10 +15,10 @@ test('следующая страница: курсор, исходные API-о
  return q.has('cursor')?page([ad(1),ad(2),ad(3,{price_byn:410000})],'a+/='):page([ad(1),ad(4,{company_ad:true})],'a+/=');
  });
  assert.equal(paths.length,2);assert.equal(paths[1].get('cursor'),'a+/=');
- for(const q of paths)for(const [k,v] of Object.entries({cat:'17010',query:'iphone 18 pro',size:'100',sort:'lst.d',cmp:'0',prc:'r:300000,400000',rgn:'7',cnd:'1',dle:'1'}))assert.equal(q.get(k),v,k);
+ for(const q of paths)for(const [k,v] of Object.entries({cat:'17010',query:'iphone 18 pro',size:'100',sort:'lst.d',cmp:'0',prc:'r:0,400000',rgn:'7',cnd:'1',dle:'1'}))assert.equal(q.get(k),v,k);
  assert.deepEqual(rows.map(x=>x.id),['1','2']);assert.deepEqual(details,[1,2]);
 });
-test('магазины, верхняя граница по умолчанию, минимум с учётом цены; любая компания',async()=>{
+test('магазины, верхняя граница по умолчанию, явный минимум; любая компания',async()=>{
  for(const [type,cmp] of [['магазин','1'],['все',null]]){
  let q; await search(rule(`iPad | 1800 | от=2000; продавец=${type}; состояние=новое`),async path=>{q=args(path);return page([])});
  assert.equal(q.get('cmp'),cmp);assert.equal(q.get('prc'),'r:200000,100000000000');assert.equal(q.get('cnd'),'2');assert.ok(!q.has('rgn'));

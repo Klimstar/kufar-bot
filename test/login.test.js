@@ -54,6 +54,19 @@ test('обычный Chrome для ручного входа: выделенны
   await session;
   assert.equal(closed, true);
 });
+test('просмотр через Wi-Fi не занимает профиль входа или отправки бота', async () => {
+  const child = new EventEmitter();
+  const args = [];
+  const link = {server:'http://127.0.0.1:12345', close:async()=>{}};
+  const session = browser.manualLogin(link, 'chrome.exe', (exe, options) => {
+    args.push(...options);
+    return child;
+  }, {browse:true});
+  child.emit('exit', 0);
+  await session;
+  assert.deepEqual(args.filter(arg=>arg.startsWith('--user-data-dir=')), ['--user-data-dir='+resolve('.local/chrome-browse')]);
+  assert.ok(args.includes('--proxy-server='+link.server));
+});
 test('прокси закрывается при невозможности запустить Chrome', async () => {
   let closed = false;
   const link = {

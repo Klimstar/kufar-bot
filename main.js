@@ -30,7 +30,7 @@ async function check() {
   console.log('Проверка без отправки завершена.');
 }
 try {
-  if (!['check','diagnose'].includes(process.argv[2])) {
+  if (!['check','diagnose','browse'].includes(process.argv[2])) {
     const instance = lock();
     // An in-flight tick can still use Chrome and SQLite after polling stops.
     process.once('exit', () => instance.close());
@@ -46,11 +46,12 @@ try {
     case 'check':
       await check();
       break;
+    case 'browse':
     case 'login': {
       const cfg = local();
       if (!cfg) throw Error('Сначала привяжите Telegram через start.cmd.');
       bindIdentity(cfg.BOT_TOKEN.split(':')[0], cfg.OWNER_ID);
-      await login();
+      await login({ browse: process.argv[2] === 'browse' });
       break;
     }
     case 'setup':

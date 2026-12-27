@@ -1,14 +1,42 @@
 import { chromium } from 'playwright-core';
 import { route, isKufar } from './network.js';
 import { resolve, posix, win32 } from 'node:path';
-import { homedir } from 'node:os';
-import { mkdirSync, existsSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
+import { mkdirSync, existsSync, openSync, closeSync, readlinkSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 
 const equal = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+export class LoginRequired extends Error {
+  constructor() {
+    super('Требуется вход в Куфар.');
+    this.name = 'LoginRequired';
+  }
+}
+export const loginWarning = 'Не закрывайте Chrome до завершения входа и не выходите из аккаунта Куфара. После входа закройте только окно Chrome: бот откроет его снова сам. Окно запуска бота оставьте открытым.';
 const write = 'button[data-name="write_button"]:visible,button[data-cy$="-btn-write"]:visible';
+export const busyWarning = 'Профиль Chrome для отправки занят. Закройте окно входа Куфара, не выходя из аккаунта, и подтвердите автоотправку заново. Для просмотра используйте Browse.';
+export function chromeBusy() {
+  // Probe Chrome's own lock without creating, changing or deleting any files.
+  try {
+    if (process.platform === 'win32') {
+      closeSync(openSync(resolve('.local/chrome/lockfile'), 'r+'));
+    } else {
+      const owner = readlinkSync(resolve('.local/chrome/SingletonLock'));
+      const match = /^(.*)-([1-9]\d*)$/.exec(owner);
+      if (!match || match[1] !== hostname()) return true;
+      process.kill(Number(match[2]), 0);
+      return true;
+    }
+  } catch (e) {
+    if (['EBUSY', 'EPERM', 'EACCES'].includes(e.code)) return true;
+    if (!['ENOENT', 'ESRCH'].includes(e.code)) throw e;
+  }
+  return false;
+}
 export async function withChrome(fn, { visible = false, temporary = false } = {}) {
+  if (!temporary && chromeBusy()) throw Error(busyWarning);
   const link = await route();
   let ctx, b;
   try {
@@ -16,6 +44,7 @@ export async function withChrome(fn, { visible = false, temporary = false } = {}
     const opts = {
       ...(executablePath ? { executablePath } : { channel: 'chrome' }),
       headless: !visible,
+      serviceWorkers: 'block',
       proxy: {
         server: link.server,
       },
@@ -29,6 +58,11 @@ export async function withChrome(fn, { visible = false, temporary = false } = {}
       ctx = await chromium.launchPersistentContext(resolve('.local/chrome'), {
         ...opts,
         locale: 'ru-RU',
+      }).catch(error => {
+        // Chrome may acquire the lock between preflight and launch.
+        if (chromeBusy() || /exitCode=21\b|ProcessSingleton|user data directory is already in use/i.test(error.message))
+          throw Error(busyWarning);
+        throw error;
       });
     }
     ctx.setDefaultTimeout(12500);
@@ -44,12 +78,12 @@ async function cookies(page) {
   await decline.click({ timeout: 2200 }).catch(() => {});
 }
 // Human login only. No browser control connection, credentials or CAPTCHA handling.
-export async function manualLogin(link, executable, launch = spawn) {
+export async function manualLogin(link, executable, launch = spawn, { browse = false } = {}) {
   try {
     const child = launch(
       executable,
       [
-        '--user-data-dir=' + resolve('.local/chrome'),
+        '--user-data-dir=' + resolve(browse ? '.local/chrome-browse' : '.local/chrome'),
         '--proxy-server=' + link.server,
         '--no-first-run',
         '--no-default-browser-check',
@@ -60,7 +94,8 @@ export async function manualLogin(link, executable, launch = spawn) {
       ],
       { stdio: 'ignore', shell: false },
     );
-    console.log('В отдельном Chrome нажмите «Войти». После входа закройте это окно.' +
+    if (browse) console.log('Куфар · отдельный профиль просмотра. Окно можно оставить открытым. Вход здесь не меняет сессию бота.');
+    else console.log('В отдельном Chrome нажмите «Войти». ' + loginWarning +
       (process.platform === 'darwin' ? ' На Mac завершите отдельный Chrome через ⌘Q.' : ''));
     const [code] = await once(child, 'exit');
     if (code !== 0)
@@ -79,15 +114,23 @@ export function findChrome(platform = process.platform, env = process.env, home 
     .filter(Boolean).map(base => win32.join(base, 'Google/Chrome/Application/chrome.exe'))
     .find(file => exists(file));
 }
-export async function login() {
+export async function login({ browse = false } = {}) {
   const chrome = findChrome();
   if (!chrome) throw Error('Не найден Google Chrome.');
   mkdirSync('.local', { recursive: true });
-  return manualLogin(await route(), chrome);
+  return manualLogin(await route(), chrome, spawn, { browse });
 }
 function onItem(page, item) {
   const u = new URL(page.url());
   return u.origin === 'https://www.kufar.by' && u.pathname === `/item/${item.id}`;
+}
+export class ListingClosed extends Error {
+  constructor() { super('Объявление закрыто или снято с публикации'); }
+}
+async function checkListing(page, item) {
+  if (!onItem(page,item)) throw Error('Изменилась страница объявления');
+  const notice = /^(?:(?:это )?объявление (?:уже )?(?:закрыто|удалено|неактивно|недоступно|в архиве|деактивировано|снято с (?:публикации|продажи))|товар (?:уже )?продан|продано|срок действия объявления ист[её]к)(?:[.!]|$)/i;
+  if (await page.getByText(notice).filter({visible:true}).count()) throw new ListingClosed();
 }
 export async function openItem(page, item) {
   if (!/^\d+$/.test(item.id)) throw Error('Неверный ID объявления');
@@ -95,7 +138,9 @@ export async function openItem(page, item) {
     waitUntil: 'domcontentloaded',
     timeout: 30000,
   });
+  if ([404,410].includes(res?.status())) throw new ListingClosed();
   if (!res?.ok() || !onItem(page, item)) throw Error('Куфар не открыл объявление: ' + res?.status());
+  await checkListing(page,item);
   const title = await page.locator('h1').first().innerText();
   if (equal(title) !== equal(item.title)) throw Error('Изменился заголовок объявления');
   await cookies(page);
@@ -113,8 +158,9 @@ const sellerKeys = [
   'accountid',
   'toaccountid',
 ];
-function watchComposer({ id, title, seller, message, listingKeys, sellerKeys }) {
-  const dialogs = 'dialog,[role=dialog],[aria-modal=true]';
+function watchComposer({ id, title, seller, sellerName, message, listingKeys, sellerKeys }) {
+  const popup = '[data-testid="modal-container"]';
+  const dialogs = `dialog,[role=dialog],[aria-modal=true],${popup}`;
   const editors =
     'textarea,[contenteditable=true],[contenteditable=""],[contenteditable="plaintext-only"],input[placeholder*="сообщен"],input[placeholder*="Сообщен"],input[name=message]';
   const sent =
@@ -180,14 +226,28 @@ function watchComposer({ id, title, seller, message, listingKeys, sellerKeys }) 
       location.origin !== 'https://www.kufar.by' ||
       location.pathname !== `/item/${id}` ||
       normalize(document.querySelector('h1')?.innerText || '') !== normalize(title) ||
-      (!ads.length && !hasTitle) ||
+      (!ads.length && !hasTitle && !isPopup(root)) ||
       ads.some((x) => x !== id) ||
       sellers.some((x) => !seller || x !== String(seller))
     )
       throw Error('Не удалось подтвердить получателя объявления');
-    return JSON.stringify([ads, sellers, hasTitle]);
+    return JSON.stringify([ads, sellers, hasTitle, isPopup(root) ? profile() : null]);
+  }
+  // account_id in API responses rotates. Compare the public seller card with
+  // the listing and use name + membership month as a conservative duplicate filter.
+  function profile() {
+    const blocks = shown(document, '[class$="_seller_block"]');
+    const names = blocks.length===1 ? shown(blocks[0], '[class*="_user_name"]') : [];
+    const name = names.length===1 ? normalize(names[0].innerText) : '';
+    const joined = blocks[0]?.innerText.match(/на куфаре с\s+([а-яё]+),?\s+(\d{4})/i);
+    if (!name || !sellerName || name!==normalize(sellerName) || !joined)
+      throw Error('Не удалось сверить профиль продавца');
+    return JSON.stringify([name,joined[1].toLowerCase(),joined[2]]);
   }
   let chat, recipient, send, prior;
+  function isPopup(root) {
+    return root.matches(popup) && root.querySelectorAll('button[data-cy="popup-messageForm-btn-send"]').length === 1;
+  }
   function evidence() {
     const { root, editor } = chat;
     const matches = new Set();
@@ -210,10 +270,11 @@ function watchComposer({ id, title, seller, message, listingKeys, sellerKeys }) 
     return matches;
   }
   function open() {
-    if (document.body.innerText.includes('Вход по коду')) throw Error('Нужен вход в Куфар: login.cmd');
+    if (document.body.innerText.includes('Вход по коду')) throw Error('KUFAR_LOGIN_REQUIRED');
     chat = locate();
     if (!chat) return null;
     recipient = context(chat);
+    if ((chat.editor.value ?? chat.editor.innerText ?? '').trim()) throw Error('В чате есть черновик. Не меняю его.');
     if (chat.root.innerText.includes(message)) throw Error('Предложение уже есть в чате');
     return chat.editor;
   }
@@ -232,6 +293,8 @@ function watchComposer({ id, title, seller, message, listingKeys, sellerKeys }) 
   }
   return {
     open,
+    popup: () => isPopup(chat.root),
+    profile,
     ready: () => (send = button(chat)),
     check,
     click() {
@@ -304,26 +367,100 @@ async function matchesPost(request, item, message) {
   }
   return exact && destination;
 }
+// Reopen only the conversation named in the create receipt. This path never
+// composes, clicks Send or retries a write. A message preview alone is not proof.
+export async function verifyConversation(page, item, message, receipt) {
+  const {conversation_id:chat, message_id:sent} = receipt;
+  const failure = () => Error('Нет подтверждения в чате');
+  if (typeof chat!=='string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(chat) || typeof sent!=='string' || !sent) throw failure();
+  const target=`https://www.kufar.by/account/messaging/${chat}`;
+  const [response] = await Promise.all([
+    page.waitForResponse(r=>{
+      const u=new URL(r.url());
+      return u.origin==='https://api.kufar.by' && u.pathname===`/messaging-api/v5/conversations/${chat}/messages` &&
+        r.request().method()==='GET' && r.request().frame()===page.mainFrame();
+    }),
+    page.goto(target,{waitUntil:'domcontentloaded'}),
+  ]).catch(()=>{throw failure()});
+  if(!response.ok() || page.url().split('?')[0]!==target)throw failure();
+  const history=await response.json().catch(()=>null);
+  const info=history?.conversation_info;
+  if(info?.conversation_id!==chat || String(info.ad_info?.id)!==String(item.id) ||
+     !Array.isArray(history.messages) || !history.messages.some(m=>m.message_id===sent && m.text===message &&
+       m.is_mine===true && m.rejected===false && m.deleted===false))throw failure();
+  await page.waitForFunction(({chat,message,id,sent})=>{
+    // History and POST must match exactly. Only the rendered bubble collapses whitespace.
+    const displayed = text => text.replace(/\s+/g,' ').trim();
+    const listing=[...document.querySelectorAll('a[href]')].some(a=>a.origin===location.origin && a.pathname===`/item/${id}`);
+    const bubble=[...document.querySelectorAll('[data-testid="messages-section"] [data-message-id]')].some(e=>e.dataset.messageId===sent &&
+      e.getClientRects().length && displayed(e.innerText).includes(displayed(message)));
+    return listing && bubble && location.pathname===`/account/messaging/${chat}`;
+  },{chat,message,id:item.id,sent}).catch(()=>{throw failure()});
+}
 export async function compose(page, item, message, authorize) {
   await openItem(page, item);
   const watch = await page.evaluateHandle(watchComposer, {
     id: String(item.id),
     title: item.title,
     seller: item.seller,
+    sellerName: item.sellerName,
     message,
     listingKeys,
     sellerKeys,
   });
-  await page.locator(write).first().click();
-  const editor = await page.waitForFunction((w) => w.open(), watch);
+  // The actual new-conversation popup contains neither a title nor an item link.
+  // Only trust it after the site's own check on this exact listing, during this click.
+  const checks = [];
+  const observe = response => {
+    const url = new URL(response.url());
+    if (url.origin === 'https://api.kufar.by' && url.pathname.startsWith('/messaging-api/v1/conversations/check/') &&
+        response.request().method() === 'GET' && response.request().frame() === page.mainFrame()) {
+      checks.push({path:url.pathname,status:response.status()});
+    }
+  };
+  page.on('response', observe);
+  let editor, popup;
+  try {
+    await page.locator(write).first().click();
+    editor = await page.waitForFunction((w) => w.open(), watch);
+    popup = await watch.evaluate(w=>w.popup());
+    if (popup && (checks.length !== 1 || checks[0].status !== 404 ||
+      checks[0].path !== `/messaging-api/v1/conversations/check/${item.id}`))
+      throw Error('Не удалось подтвердить новый диалог объявления');
+  } catch (e) {
+    if (e.message.includes('KUFAR_LOGIN_REQUIRED') || checks.some(c=>c.status===401)) throw new LoginRequired();
+    throw e;
+  } finally {
+    page.off('response', observe);
+  }
+  // Only requests started after authorization can be forwarded or acknowledged.
+  const started = new WeakSet();
+  const track = (request) => started.add(request);
+  let forwarded = false;
+  if (popup) await page.route('**/*', async route => {
+    const req = route.request();
+    if (['GET','HEAD','OPTIONS'].includes(req.method())) return route.fallback();
+    if (!started.has(req)) return route.abort();
+    const url = new URL(req.url());
+    let payload;
+    try { payload=req.postDataJSON(); } catch { return route.abort(); }
+    if (!['https://api.kufar.by','https://www.kufar.by'].includes(url.origin) ||
+        String(payload?.ad_id)!==String(item.id) || payload?.message?.text!==message ||
+        url.pathname !== '/messaging-api/v1/conversations' || req.frame() !== page.mainFrame() ||
+        !(await matchesPost(req,item,message).catch(()=>false)) || forwarded) return route.abort();
+    forwarded = true;
+    return route.fallback();
+  });
   await editor.fill(message);
   const send = await page.waitForFunction((w) => w.ready(), watch);
   await send.click({ trial: true });
   await watch.evaluate((w) => w.check());
-  if (!(await authorize())) throw Error('Отменено до отправки');
-  // Exclude responses to requests already in flight (e.g. draft autosave).
-  const started = new WeakSet();
-  const track = (request) => started.add(request);
+  const profileKey = popup ? 'profile:'+createHash('sha256').update(await watch.evaluate(w=>w.profile())).digest('hex') : undefined;
+  await checkListing(page,item);
+  if (!(await authorize(profileKey, async () => {
+    await checkListing(page,item);
+    await watch.evaluate(w=>w.check());
+  }))) throw Error('Отменено до отправки');
   page.on('request', track);
   try {
     const ack = page
@@ -343,6 +480,7 @@ export async function compose(page, item, message, authorize) {
       const result = await response.json().catch(() => null);
       if (!result || result.error || result.success === false || result.ok === false)
         throw Error('Нет подтверждения от сервера');
+      if (popup && response.status()===201) return await verifyConversation(page,item,message,result);
     }
   } finally {
     page.off('request', track);
@@ -353,6 +491,15 @@ export async function compose(page, item, message, authorize) {
       throw Error('Нет подтверждения в чате');
     });
 }
-export function deliver(item, message, authorize) {
-  return withChrome((p) => compose(p, item, message, authorize));
+export async function deliver(item, message, authorize, launch = withChrome, writeMessage = compose) {
+  let reachedAuthorization = false;
+  const attempt = () => launch(p=>writeMessage(p,item,message,(profileKey,check)=>{
+    reachedAuthorization = true;
+    return authorize(profileKey,check);
+  }));
+  try { return await attempt(); }
+  catch(e) {
+    if (reachedAuthorization || !/Target page, context or browser has been closed|Browser closed|Target closed/i.test(e.message)) throw e;
+    return attempt();
+  }
 }

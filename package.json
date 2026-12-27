@@ -1,6 +1,6 @@
 {
   "name": "kufar-apple-watchlist",
-  "version": "1.1.0",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
   "engines": { "node": ">=24" },
@@ -8,6 +8,7 @@
     "test": "node --test test/*.test.js",
     "start": "node --env-file-if-exists=.env main.js",
     "login": "node main.js login",
+    "browse": "node main.js browse",
     "check": "node main.js check",
     "setup": "node main.js setup"
   },

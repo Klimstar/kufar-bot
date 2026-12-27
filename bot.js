@@ -1,24 +1,31 @@
-import { menu, shortcut, card, summary } from './menu.js';
+import { menu, shortcut, card, summary, sendSchedule, priceInfo, listingRange } from './menu.js';
 import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { search, rule, detail, match, money, offerText } from './search.js';
-import { deliver } from './browser.js';
-import { editSearch, migrateSettings } from './editor.js';
+import { search, rule, detail, match, money, offerText, amount, searchSource, usesPrice } from './search.js';
+import { deliver, login, LoginRequired, ListingClosed, loginWarning, chromeBusy, busyWarning } from './browser.js';
+import { Listings, description } from './listings.js';
+import { editSearch, editDaily, migrateSettings } from './editor.js';
 import { catalogText, families } from './apple.js';
 
 const help = `Поиск Apple на Куфаре • BYN
 /add iPhone 15 Pro | 1400 | память=128; акб=85; город=Минск
 /add MacBook Air | 2100 | чип=M5; озу=16; память=512; диагональ=13; цвет=silver
 
-Укажите модель | вашу цену | фильтры через ;
+Обязательна только модель. Дополнительные фильтры разделяйте точкой с запятой.
+Пример без предложения: /add iPhone 15 | город=Брест; от=700; до=1300
+«от» и «до» — независимые границы цены объявления. Ваше предложение влияет только на {цена} в сообщении, а не на поиск.
 Доступны iPhone, iPad, MacBook, iMac, Mac mini/Studio/Pro, Apple Watch, AirPods.
-Память и ОЗУ — ГБ, диагональ — дюймы, акб — минимум %, мм — корпус часов. Ещё: год, sim, чип, цвет, город, от, до, слова, исключить (через запятую), состояние=бу/новое, продавец=частник/магазин/все, доставка, cellular, торг (да/нет). По умолчанию частники, цена объявления не ниже предложения.
+Память и ОЗУ — ГБ, диагональ — дюймы, акб — минимум %, мм — корпус часов. Ещё: год, sim, чип, цвет, город, от, до, слова, исключить (через запятую), состояние=бу/новое, продавец=частник/магазин/все, доставка, cellular, торг (да/нет). По умолчанию частники.
 
 Через ; — все условия сразу. Через / — любой вариант: память=256/512; цвет=синий/чёрный; город=Минск/Гродно. Диапазон: год=2022..2025; озу>=16. Если АКБ не указана, акб?=85 пропустит товар, а акб=85 — нет. Известное значение ниже 85% не подходит в обоих случаях.
 /models — справочник моделей Apple
 /list — мои поиски и номера
-/edit 1 — изменить условия, число результатов и интервал поиска №1
-/scan — проверить сейчас
+/edit 1 — условия, текст продавцу, лимиты и интервалы поиска и отправок
+Подстановки: {цена} — сумма без валюты, {название} — заголовок
+/daily — общий лимит попыток за 24 часа
+/notifications — все уведомления; для одного поиска — в карточке
+/scan — только поиск, без запуска отправки
+/results 1 — найденные объявления и статусы по поиску №1
 /auto 1 — подготовить автоотправку для №1 (с подтверждением режима)
 /off 1 — оставить только уведомления
 /pause 1 · /resume 1 · /delete 1
@@ -32,10 +39,10 @@ export const safeError = (e) =>
     .replace(/\d{5,}:[\w-]{15,}/g, '…')
     .slice(0, 200) || 'Ошибка соединения';
 function* digest(id, r, items) {
-  const header = `№${id} · ${r.query} · предложение ${money(r.offer)} BYN`;
+  const header = `№${id} · ${r.query} · цена объявления: ${listingRange(r.form)}`;
   let group = { text: header, items: [] };
   for (const a of items) {
-    const line = `\n\n${a.title.slice(0, 240)}\n${money(a.price)} BYN · ${a.place.slice(0, 140)}\n${a.url}`;
+    const line = `\n\n${a.status}\n${a.title.slice(0, 240)}\n${description(a)}\n${a.url}`;
     if (group.items.length >= 10 || group.text.length + line.length > 3900) {
       yield group;
       group = { text: header, items: [] };
@@ -53,10 +60,13 @@ export class Bot {
     find = search,
     lookup = detail,
     send = deliver,
+    relogin = login,
+    profileBusy = chromeBusy,
     healthy = () => true,
   }) {
-    Object.assign(this, { owner: String(owner), notify, find, lookup, send, healthy });
+    Object.assign(this, { owner: String(owner), notify, find, lookup, send, healthy, relogin, profileBusy });
     this.pending = new Map();
+    this.sendBackoff = 0;
     this.cursors = new Map();
     this.db = new DatabaseSync(file);
     this.db.exec(`PRAGMA busy_timeout=5000;
@@ -65,6 +75,7 @@ export class Bot {
       CREATE TABLE IF NOT EXISTS offers(ad TEXT PRIMARY KEY,seller TEXT UNIQUE NOT NULL,at INTEGER,price INTEGER,state TEXT);
       CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT);`);
     migrateSettings(this.db);
+    this.listings = new Listings(this.db);
     // Не возобновляем реальные отправки после сбоя или перезапуска без владельца.
     this.db.exec(
       `UPDATE rules SET remaining=0;UPDATE offers SET state='неизвестно' WHERE state='в работе'`,
@@ -74,14 +85,23 @@ export class Bot {
     return this.db.prepare(s);
   }
   row(id) {
-    return this.sql('SELECT * FROM rules WHERE id=?').get(id);
+    const row = this.sql('SELECT * FROM rules WHERE id=?').get(id);
+    if (row) row.globallyMuted = this.muted();
+    return row;
+  }
+  muted() {
+    return this.sql("SELECT value FROM meta WHERE key='muted'").get()?.value === '1';
+  }
+  alertsEnabled(id) {
+    const row = this.row(id);
+    return row?.notifications && !row.globallyMuted;
   }
   home() {
     const { total, active, armed } = this.sql(
       'SELECT count(*) total,count(*) FILTER (WHERE active) active,count(*) FILTER (WHERE remaining>0) armed FROM rules',
     ).get();
     return this.notify(
-      `🍏 Куфар · Главное меню\n\nАктивные поиски: ${active} из ${total}\nАвтоотправка: ${armed ? 'включена для поисков: ' + armed : 'выключена'}\n\n${total ? 'Откройте «Мои поиски», чтобы изменить режим.' : 'Нажмите «Новый поиск», чтобы начать.'}`,
+      `🍏 Куфар · Главное меню\n\nАктивные поиски: ${active} из ${total}\nАвтоотправка: ${armed ? 'включена для поисков: ' + armed : 'выключена'}\nПопыток за 24 ч: ${this.usedToday()} из ${this.dailyLimit()}\nУведомления: ${this.muted() ? 'отключены для всех' : 'по настройкам поисков'}\n\n${total ? 'Откройте «Мои поиски», чтобы изменить режим.' : 'Нажмите «Новый поиск», чтобы начать.'}`,
       menu,
     );
   }
@@ -107,16 +127,36 @@ export class Bot {
         ['📖 Справочник моделей', '/models'],
         ['Отмена', '/cancel'],
       ]);
-    const askPrice = () =>
-      reply(`2 из 3 · ${this.wizard.model}\nСколько предложить продавцу в BYN? Например, 1400.`, back);
+    const askPrice = (error = '') =>
+      reply(`${error ? error+'\n' : ''}2 из 3 · ${this.wizard.model}\nЦена предложения в BYN, например 1400. Нужна только для {цена} в сообщении, поиск не ограничивает.`, [['Без предложения', '/skip'], ...back]);
+    const askBound = (error = '') => reply(
+      `${error ? error+'\n' : ''}${this.wizard.bound === 'minimum' ? 'Минимальная' : 'Максимальная'} цена объявления в BYN, включительно.`,
+      [['Очистить поле','/skip'], ...back]);
     const askFilters = (error = '') =>
       reply(
-        `${error ? error + '\n\n' : ''}3 из 3 · ${this.wizard.model} · ${this.wizard.price} BYN\nВведите фильтры через точку с запятой или пропустите этот шаг.\n\nНапример: память=256/512; город=Минск/Гродно\nДля Mac: озу>=16; год=2022..2025\nПо умолчанию — только частные продавцы.`,
-        [['Без фильтров', '/skip'], ...back],
+        `${error ? error + '\n\n' : ''}3 из 3 · ${this.wizard.model}\nЦена предложения: ${this.wizard.price ? this.wizard.price+' BYN' : 'не задана'}\nЦена объявления: ${listingRange(this.wizard)}\n\nМожно задать любую границу кнопкой. Затем введите фильтры через точку с запятой или завершите поиск без дополнительных фильтров.\nНапример: память=256/512; город=Минск/Гродно\nДля Mac: озу>=16; год=2022..2025\nПо умолчанию — только частные продавцы.`,
+        [['Мин. цена объявления', '/bound minimum'], ['Макс. цена объявления', '/bound maximum'], ['Без фильтров · сохранить цены', '/skip'], ...back],
       );
     let [cmd, ...args] = text.split(/\s+/);
     cmd = cmd.toLowerCase().split('@')[0];
     if (cmd !== '/erase') this.removal = null;
+    if (['/daily','/daypick','/daysave'].includes(cmd) || (this.dailyDraft && !text.startsWith('/'))) {
+      this.wizard = this.draft = this.countDraft = null;
+      return editDaily(this, cmd, args, text, cb, reply);
+    }
+    this.dailyDraft = null;
+    if (this.countDraft && !text.startsWith('/')) {
+      const {id, revision, until} = this.countDraft;
+      if (until <= Date.now() || this.row(id)?.revision !== revision) {
+        this.countDraft = null;
+        return reply('Поиск изменился или время истекло. Откройте /list заново.');
+      }
+      if (!/^\d+$/.test(text) || +text < 1 || +text > this.dailyLimit())
+        return reply(`Введите целое число от 1 до ${this.dailyLimit()}.`, [['Отмена','/cancel']]);
+      cmd = '/auto';
+      args = [String(id), text];
+    }
+    this.countDraft = null;
     if (cmd === '/models') {
       const family=args.join(' ').toLowerCase();
       const picking=this.wizard && !this.wizard.model;
@@ -131,38 +171,47 @@ export class Bot {
       return editSearch(this, cmd, args, text, cb, reply);
     }
     this.draft = null;
+    if (cmd === '/bound' && this.wizard?.price !== undefined && ['minimum','maximum'].includes(args[0])) {
+      this.wizard.bound = args[0];
+      return askBound();
+    }
     if (cmd === '/back' && this.wizard) {
-      if (this.wizard.price) {
+      if (this.wizard.bound) {
+        delete this.wizard.bound;
+        return askFilters();
+      }
+      if (this.wizard.price !== undefined) {
         delete this.wizard.price;
         return askPrice();
       }
       this.wizard = {};
       return askModel();
     }
-    if (this.wizard && (!text.startsWith('/') || (cmd === '/skip' && this.wizard.price))) {
+    if (this.wizard && (!text.startsWith('/') || (cmd === '/skip' && this.wizard.model))) {
       if (!this.wizard.model) {
         try {
           if (text.includes('|')) throw Error();
-          rule(text + ' | 1');
+          rule(text);
         } catch {
           return reply('Введите только модель Apple, например MacBook Air.', [['Отмена', '/cancel']]);
         }
         this.wizard.model = text;
         return askPrice();
       }
-      if (!this.wizard.price) {
+      const value = cmd === '/skip' || text === '-' ? '' : text;
+      if (this.wizard.price === undefined || this.wizard.bound) {
+        const field = this.wizard.bound || 'price';
         try {
-          if (text.includes('|')) throw Error();
-          rule(this.wizard.model + ' | ' + text);
-        } catch {
-          return reply('Введите сумму в BYN, например 1400 или 1400,50.', back);
+          if (value) amount(value);
+          rule(searchSource({...this.wizard, [field]:value}));
+        } catch (e) {
+          return field === 'price' ? askPrice(safeError(e)) : askBound(safeError(e));
         }
-        this.wizard.price = text;
+        this.wizard[field] = value;
+        delete this.wizard.bound;
         return askFilters();
       }
-      const parts = [this.wizard.model, this.wizard.price];
-      if (text !== '-' && cmd !== '/skip') parts.push(text);
-      args = [parts.join(' | ')];
+      args = [searchSource({...this.wizard, filters:value})];
       try {
         rule(args[0]);
       } catch (e) {
@@ -171,6 +220,15 @@ export class Bot {
       cmd = '/add';
     }
     this.wizard = null;
+    if (cmd === '/notifications') {
+      if (cb && ['0','1'].includes(args[0]))
+        this.sql("INSERT OR REPLACE INTO meta VALUES('muted', ?)").run(args[0] === '0' ? '1' : '0');
+      const muted = this.muted();
+      return reply(`Уведомления: ${muted ? 'отключены для всех' : 'по настройкам каждого поиска'}.\n\nТихий режим скрывает подборки и сообщения об успешных отправках. Поиск и автоотправка продолжаются. Ошибки, запросы входа и ответы на команды останутся.`, [
+        muted ? ['🔔 Включить для всех', '/notifications 1'] : ['🔕 Отключить для всех', '/notifications 0'],
+        ['📋 По отдельным поискам', '/list'], ['🏠 Главное меню', '/menu'],
+      ], true);
+    }
     if (cmd === '/start' || cmd === '/menu') {
       this.pending.clear();
       return this.home();
@@ -194,8 +252,9 @@ export class Bot {
         return reply('Максимум 10 поисков. Удалите лишние через /delete.');
       const id = this.sql('INSERT INTO rules(source) VALUES (?)').run(r.source).lastInsertRowid;
       return reply(
-        `Поиск №${id}: ${r.source}\nТолько уведомления. Проверяю сейчас и далее раз в 5 минут.`,
+        `Поиск №${id}: ${r.form.model}\n${priceInfo(r.form)}\n${r.form.filters}\nАвтоотправка выключена. Проверяю сейчас и далее раз в 5 минут.${this.muted() ? ' Уведомления отключены для всех.' : ''}\n${r.offer == null ? 'Для отправки без предложения задайте текст без {цена}.' : 'Можно задать свой текст продавцу или оставить стандартный.'}`,
         [
+          ['💬 Текст продавцу', `/edit ${id} text`],
           ['Автоотправка', `/auto ${id}`],
           ['✏️ Редактировать', `/edit ${id}`],
           ['Список', '/list'],
@@ -215,7 +274,7 @@ export class Bot {
         return reply('Нет активных поисков. Создайте новый или возобновите поиск в списке.', menu);
       this.db.exec('UPDATE rules SET due=0 WHERE active=1');
       this.report = true;
-      return reply('Проверяю активные поиски. Режим отправки останется прежним.');
+      return reply('Проверяю активные поиски. Проверка не запускает отправку. Включённая автоотправка работает отдельно.');
     }
     if (cmd === '/list' || cmd === '/status') {
       const rows = this.sql('SELECT * FROM rules ORDER BY id').all();
@@ -229,11 +288,11 @@ export class Bot {
           true,
         );
       if (rows.length === 1) {
-        const [title, keys] = card(rows[0], true);
+        const [title, keys] = card(this.row(rows[0].id), true);
         return reply(title, keys, true);
       }
       return reply(
-        `📋 Мои поиски · ${rows.length}\nВыберите поиск, чтобы посмотреть условия и изменить режим.\n\n🔔 Уведомления   ✉️ Авто   ⏸ Пауза`,
+        `📋 Мои поиски · ${rows.length}\nВыберите поиск, чтобы посмотреть условия и изменить режим.\n\n🔔 Уведомления   🔕 Тихо   ✉️ Авто   ⏸ Пауза${this.muted() ? '\n🔕 Уведомления отключены для всех.' : ''}`,
         [...rows.map((row) => [summary(row), `/view ${row.id}`]), ['🏠 Главное меню', '/menu']],
         true,
       );
@@ -244,14 +303,17 @@ export class Bot {
           .all()
           .map(
             (a) =>
-              `${new Date(a.at).toLocaleString('ru-RU')} · ${money(a.price)} BYN · ${a.state}\nhttps://www.kufar.by/item/${a.ad}`,
+              `${new Date(a.at).toLocaleString('ru-RU')} · ${a.price == null ? 'без подстановки цены' : money(a.price)+' BYN'} · ${a.state}\nhttps://www.kufar.by/item/${a.ad}`,
           )
           .join('\n') || 'Отправок нет.',
       );
     if (
       ![
         '/view',
+        '/results',
         '/limits',
+        '/count',
+        '/alerts',
         '/erase',
         '/pause',
         '/resume',
@@ -265,25 +327,57 @@ export class Bot {
     const id = Number(args[0]),
       row = Number.isSafeInteger(id) && this.row(id);
     if (!row) return reply('Поиск не найден. Откройте актуальный список.', [['📋 Мои поиски', '/list']]);
+    if (cmd === '/results') {
+      this.listings.expire();
+      return reply(...this.listings.page(id,Number(args[1])), args[2] !== 'open');
+    }
     if (cmd === '/view') {
       const [text, keys] = card(row);
       return reply(text, keys, true);
     }
+    if (cmd === '/alerts') {
+      if (cb && ['0','1'].includes(args[1]))
+        this.sql('UPDATE rules SET notifications=? WHERE id=?').run(Number(args[1]), id);
+      return reply(...card(this.row(id)), true);
+    }
+    if (cmd === '/count') {
+      this.pending.delete(id);
+      this.countDraft = {id, revision: row.revision, until: Date.now()+900000};
+      return reply(`Скольким продавцам всего написать по поиску №${id}? Введите число от 1 до ${this.dailyLimit()}. Затем подтвердите текст.`, [['Отмена','/cancel']]);
+    }
+    if (['/limits','/auto'].includes(cmd) && rule(row.source).offer == null && usesPrice(row.message_template)) {
+      this.pending.delete(id);
+      return reply('Для отправки укажите цену предложения или задайте свой текст без {цена}. Для поиска сумма не нужна.', [
+        ['💰 Цена предложения', `/edit ${id} price`], ['💬 Текст продавцу', `/edit ${id} text`], ['‹ Назад', `/view ${id}`],
+      ]);
+    }
     if (cmd === '/limits') {
       if (!row.active || row.remaining) return reply(...card(row));
-      return reply(`${summary(row)}\n\nСкольким продавцам написать? Вы увидите текст до включения.`, [
-        ...[1, 2, 3].map((n) => [n === 1 ? '1 продавцу' : `${n} продавцам`, `/auto ${id} ${n}`]),
+      this.pending.delete(id);
+      const daily = this.dailyLimit();
+      const available = this.available();
+      return reply(`${summary(row)}\n${sendSchedule(row)}\nЗа 24 ч по всем поискам использовано ${this.usedToday()} из ${daily}. Свободно с учётом других поисков: ${available}.\n\nСкольким продавцам написать всего? Вы увидите текст до включения.`, [
+        ...[1, 2, 3, 5, 10, 20, 50].filter(n=>n<=available).map(n => [String(n), `/auto ${id} ${n}`]),
+        ['Своё число', `/count ${id}`],
+        [`⚙️ Общий лимит за 24 ч: ${daily}`, '/daily'],
         ['‹ Назад', `/view ${id}`],
       ]);
     }
+    if (this.loginPending && ['/auto','/confirm'].includes(cmd))
+      return reply('Сначала завершите вход в Куфар и закройте окно Chrome.');
     if (cmd === '/auto') {
+      if (row.remaining) return reply(...card(row));
       const count = Number(args[1] ?? 1);
-      if (![1, 2, 3].includes(count) || !row.active)
-        return reply('Нужен активный поиск и лимит 1–3. Например /auto 1 1');
+      this.pending.delete(id);
+      if (!Number.isInteger(count) || count < 1 || count > this.dailyLimit() || !row.active)
+        return reply(`Нужен активный поиск и лимит 1–${this.dailyLimit()}. Общий лимит: /daily`);
       const data = `/confirm ${id} ${count} ${randomBytes(16).toString('base64url')}`;
-      this.pending.set(id, { count, data, until: Date.now() + 180000 });
+      const r = rule(row.source);
+      const preview = offerText(r, {title:'название объявления'}, row.message_template);
+      const warning = !usesPrice(row.message_template) ? '⚠️ Без цены из поиска: числа в тексте не проверяются и не меняются.' : 'Не отправляю предложение выше цены продавца или при неизвестной цене.';
+      this.pending.set(id, { count, data, revision:row.revision, until: Date.now() + 180000 });
       return reply(
-        `№${id} · ${row.source}\n${offerText(rule(row.source), { title: 'название объявления' })}\nАвтоматически написать по ${count} подходящим объявлениям, включая уже найденные? Затем останутся уведомления. Не более 3 продавцов за 24 ч.`,
+        `№${id} · ${r.form.model}\n${priceInfo(r.form, row.message_template)}\n${r.form.filters}\n\nПример сообщения:\n${preview}\n${warning}\nНаписать по ${count} подходящим объявлениям всего, включая уже найденные?\n${sendSchedule(row)}\nОбщий лимит за 24 ч: ${this.dailyLimit()}, использовано: ${this.usedToday()}.${this.alertsEnabled(id) ? '' : '\n🔕 Уведомления выключены. Результаты — в /history.'}\n\n⚠️ ${loginWarning}`,
         [
           ['Включить', data],
           ['Отмена', '/cancel'],
@@ -314,78 +408,195 @@ export class Bot {
         ['🏠 Главное меню', '/menu'],
       ]);
     }
-    if (cmd === '/confirm' && (pending.until <= Date.now() || !row.active))
+    if (cmd === '/confirm' && (pending.until <= Date.now() || pending.revision !== row.revision || !row.active))
       return reply('Сначала проверьте параметры: /auto ' + id);
     if (cmd === '/confirm' && !this.quota())
       return reply('Лимит за 24 часа исчерпан. Автоотправка не включена.');
+    if (cmd === '/confirm' && pending.count > this.available())
+      return reply(`С учётом других поисков доступно: ${this.available()}. Автоотправка не включена.`, [['Изменить количество', `/limits ${id}`]]);
+    if (cmd === '/confirm' && this.profileBusy())
+      return reply(`Автоотправка не включена. ${busyWarning}`, [['К поиску', `/view ${id}`]]);
     const count = cmd === '/confirm' ? pending.count : 0;
     const active = cmd === '/pause' ? 0 : cmd === '/resume' ? 1 : row.active;
-    this.sql('UPDATE rules SET active=?,remaining=?,revision=revision+1,due=0 WHERE id=?').run(
+    this.sql('UPDATE rules SET active=?,remaining=?,revision=revision+1,due=CASE WHEN active<>? THEN 0 ELSE due END WHERE id=?').run(
       active,
       count,
+      active,
       id,
     );
     return reply(...card(this.row(id)));
   }
   contacted(a) {
-    return !!this.sql('SELECT 1 FROM offers WHERE ad=? OR seller=?').get(a.id, a.seller);
+    // Older node:sqlite writes bound numeric IDs as REAL (e.g. '42.0' in TEXT).
+    const seller = String(a.seller);
+    return !!this.sql(`SELECT 1 FROM offers WHERE ad=? OR seller IN (?,?)
+      UNION ALL SELECT 1 FROM offer_aliases WHERE seller=? LIMIT 1`).get(a.id, seller, a.seller, seller);
+  }
+  reserve(row, ad, price, profileKey, accounts) {
+    // Keep the five-column ledger; the profile and every observed account ID
+    // must be checked and claimed under the same write lock as the offer.
+    const seller = profileKey || String(accounts[0]);
+    const keys = new Set([profileKey || accounts[0], ...accounts]);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const key of keys) {
+        if (this.contacted({id:ad, seller:key})) {
+          this.db.exec('ROLLBACK');
+          return false;
+        }
+      }
+      const now = Date.now();
+      this.sql("INSERT INTO offers VALUES(?,?,?,?,'в работе')").run(ad,seller,now,price);
+      for (const key of new Set(accounts.map(String))) {
+        if (key !== seller) this.sql('INSERT INTO offer_aliases(seller,ad) VALUES(?,?)').run(key,ad);
+      }
+      this.sql('UPDATE rules SET last_send=? WHERE id=?').run(now,row.id);
+      this.db.exec('COMMIT');
+      return true;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+  dailyLimit() {
+    const n = Number(this.sql("SELECT value FROM meta WHERE key='daily_limit'").get()?.value);
+    return Number.isInteger(n) && n >= 1 && n <= 50 ? n : 3;
+  }
+  usedToday() {
+    return this.sql('SELECT count(*) n FROM offers WHERE at>?').get(Date.now() - day).n;
   }
   quota() {
-    return this.sql('SELECT count(*) n FROM offers WHERE at>?').get(Date.now() - day).n < 3;
+    return this.usedToday() < this.dailyLimit();
+  }
+  available() {
+    const {armed} = this.sql('SELECT coalesce(sum(remaining),0) armed FROM rules').get();
+    return Math.max(0, this.dailyLimit() - this.usedToday() - armed);
   }
   valid(row) {
     const now = this.row(row.id);
     return now?.active && now.revision === row.revision;
   }
+  // Independent, single-flight sender. No discovery, no change to the next search time.
+  async dispatch() {
+    if (this.sending || !this.healthy() || Date.now()<this.sendBackoff) return;
+    this.sending = true;
+    try {
+      const rows = this.sql('SELECT * FROM rules WHERE active AND remaining>0 ORDER BY last_send,id').all();
+      for (const row of rows) {
+        if (!this.healthy() || !this.quota()) break;
+        const interval = row.send_interval || row.interval_min;
+        if (!this.valid(row) || (row.last_send && Date.now()<row.last_send+interval*60000)) continue;
+        const r = rule(row.source);
+        const minimum = usesPrice(row.message_template) ? r.offer : 0;
+        if (minimum == null) continue;
+        const limit = Math.min(row.max_sends,row.remaining,this.dailyLimit()-this.usedToday());
+        const candidates = this.listings.candidates(row.id,minimum,Math.max(8,limit));
+        let sent = 0;
+        for (const a of candidates) {
+          if (sent>=limit || !this.canOffer(row)) break;
+          if (this.contacted(a)) continue;
+          if (await this.offer(row,r,a)) sent++;
+          if (Date.now()<this.sendBackoff) return;
+        }
+      }
+    } finally { this.sending=false; }
+  }
+  canOffer(row) {
+    return this.healthy() && this.valid(row) && this.row(row.id).remaining>0 && this.quota();
+  }
   async offer(row, r, a) {
-    const fresh = await this.lookup(a.id);
-    if (
-      !this.valid(row) ||
-      !this.healthy() ||
-      !match(r, fresh) ||
-      fresh.id !== a.id ||
-      fresh.seller !== a.seller ||
-      fresh.title !== a.title ||
-      fresh.price !== a.price ||
-      this.contacted(a) ||
-      !this.quota()
-    )
-      return;
-    const message = offerText(r, fresh);
+    const price = usesPrice(row.message_template) ? r.offer : null;
+    const url = `https://www.kufar.by/item/${a.id}`;
+    let skipped, checkError;
+    const verify = async () => {
+      let fresh;
+      try { fresh = await this.lookup(a.id); }
+      catch (e) {
+        if (/HTTP (404|410)\b/.test(e.message)) throw new ListingClosed();
+        checkError=e;
+        throw e;
+      }
+      if (!this.canOffer(row)) return;
+      if (fresh?.unavailable) throw new ListingClosed();
+      if (!fresh || fresh.id!==a.id || fresh.title!==a.title || fresh.price!==a.price ||
+          fresh.sellerName!==a.sellerName || fresh.listingVersion!==a.listingVersion ||
+          (fresh.seller!==a.seller && (!fresh.sellerName || !fresh.listingVersion)) ||
+          !match(r,fresh) || (price!=null && price>fresh.price)) {
+        skipped='условия изменились';
+        return;
+      }
+      if (this.contacted(fresh)) { skipped='уже был контакт'; return; }
+      return fresh;
+    };
     let reserved = false;
-    const authorize = () => {
-      if (
-        reserved ||
-        !this.healthy() ||
-        !this.valid(row) ||
-        !this.row(row.id).remaining ||
-        !this.quota()
-      )
+    let fresh, message;
+    const authorize = async (profileKey, checkPage) => {
+      if (reserved || !this.canOffer(row)) return false;
+      // The listing may have closed while Chrome was loading the conversation.
+      const latest=await verify();
+      if (!latest) return false;
+      if ((fresh.seller!==a.seller || latest.seller!==a.seller) && !profileKey) {
+        skipped='не подтверждён продавец';
         return false;
-      reserved = !!this.sql("INSERT OR IGNORE INTO offers VALUES(?,?,?,?,'в работе')").run(
-        a.id,
-        a.seller,
-        Date.now(),
-        r.offer,
-      ).changes;
+      }
+      if (checkPage) await checkPage();
+      if (reserved || !this.canOffer(row)) return false;
+      reserved = this.reserve(row,a.id,price,profileKey,[a.seller,fresh.seller,latest.seller]);
+      if (!reserved) skipped='уже был контакт';
       return reserved;
     };
     try {
+      fresh = await verify();
+      if (!fresh) {
+        if (skipped) this.listings.exclude(row.id,a.id,skipped);
+        return false;
+      }
+      message = offerText(r, fresh, row.message_template);
       await this.send(fresh, message, authorize);
       if (!reserved) throw Error('Нет подтверждения операции');
     } catch (e) {
+      if (!reserved) {
+        if (!this.canOffer(row)) return false;
+        if (e instanceof ListingClosed || skipped) {
+          this.listings.exclude(row.id,a.id,skipped || 'закрыто или недоступно');
+          return false;
+        }
+        if (checkError) {
+          this.sendBackoff=Date.now()+backoff;
+          await this.notify(`Не отправлено · №${row.id}: не удалось проверить объявление. ${safeError(checkError)}. Проверка перед отправкой приостановлена на 15 мин.\n${url}`);
+          return false;
+        }
+      }
       if (reserved) this.sql("UPDATE offers SET state='неизвестно' WHERE ad=?").run(a.id);
       this.db.exec('UPDATE rules SET remaining=0,revision=revision+1 WHERE remaining>0');
-      return this.notify(
-        `Автоотправка выключена. ${reserved ? 'Статус неизвестен, проверьте чат. Повтора не будет.' : 'Не отправлено.'} ${safeError(e)}\n${a.url}`,
+      this.pending.clear();
+      if (!reserved && e instanceof LoginRequired && !this.loginPending) {
+        this.loginPending = true;
+        try {
+          await this.notify(`Не отправлено: сессия Куфара закончилась. Автоотправка выключена. Войдите в открывшемся Chrome. ${loginWarning}`);
+        } catch (error) {
+          this.loginPending = false;
+          throw error;
+        }
+        // Login is manual; don't suspend other searches or Telegram while Chrome is open.
+        void Promise.resolve().then(() => this.relogin()).then(
+          () => this.notify('Окно входа закрыто. Если вошли в Куфар, подтвердите автоотправку заново в «Мои поиски». Без подтверждения не отправляю.'),
+          error => this.notify(`Не удалось открыть вход: ${safeError(error)}. Автоотправка выключена.`),
+        ).catch(error => console.error(safeError(error))).finally(() => { this.loginPending = false; });
+        return;
+      }
+      await this.notify(
+        `Автоотправка выключена. ${reserved ? 'Статус неизвестен, проверьте чат. Повтора не будет.' : 'Не отправлено.'} ${safeError(e)}\n${url}`,
       );
+      return false;
     }
     this.sql("UPDATE offers SET state='отправлено' WHERE ad=?").run(a.id);
     this.sql('UPDATE rules SET remaining=max(0,remaining-1) WHERE id=? AND revision=?').run(
       row.id,
       row.revision,
     );
-    await this.notify(`Отправлено по №${row.id}: ${message}\n${a.url}`);
+    if (this.alertsEnabled(row.id)) await this.notify(`✅ Отправлено по №${row.id}: ${message}\n${url}`);
+    return true;
   }
   async tick(force = false) {
     if (this.busy || !this.healthy()) return;
@@ -396,35 +607,37 @@ export class Bot {
     let found = 0;
     try {
       this.sql('DELETE FROM visits WHERE until<?').run(Date.now());
+      this.listings.expire();
       const rows = this.sql('SELECT * FROM rules WHERE active AND due<=? ORDER BY due,id').all(
         force ? Number.MAX_SAFE_INTEGER : Date.now(),
       );
       for (const row of rows) {
-        if (!this.valid(row)) continue;
         const r = rule(row.source),
           id = row.id;
+        // Arming or disarming the sender changes its revision, not the scan criteria.
+        const validScan = () => {
+          const current = this.row(id);
+          return current?.active && this.healthy() && current.source===row.source &&
+            current.max_results===row.max_results && current.interval_min===row.interval_min;
+        };
+        if (!validScan()) continue;
         this.sql('UPDATE rules SET due=? WHERE id=?').run(Date.now() + row.interval_min * 60000, id);
         const mark = (a, life) =>
           this.sql('INSERT OR REPLACE INTO visits VALUES(?,?,?)').run(id, a.id, Date.now() + life);
-        const auto = row.remaining > 0 && this.quota();
-        const skip = (a, count = 0) =>
-          !this.valid(row) ||
-          !this.healthy() ||
-          this.contacted(a) ||
-          ((!auto || count > 0) &&
-            !!this.sql('SELECT 1 FROM visits WHERE rule=? AND ad=?').get(id, a.id)) ||
+        const skip = (a) =>
+          !validScan() ||
+          this.listings.known(id,a.id) ||
           !!this.sql('SELECT 1 FROM visits WHERE rule=? AND ad=?').get(-id, a.id);
         const reject = (a) =>
-          this.valid(row) &&
-          this.healthy() &&
+          validScan() &&
           !this.sql('SELECT 1 FROM visits WHERE rule=? AND ad=?').get(id, a.id) &&
           this.sql('INSERT OR REPLACE INTO visits VALUES(?,?,?)').run(-id, a.id, Date.now() + 3600000);
         let hits;
         try {
           const progress=this.cursors.get(id)??{};
           this.cursors.set(id,progress);
-          hits = await this.find(r, undefined, skip, row.max_results, reject,progress,()=>this.valid(row)&&this.healthy());
-          if (report && this.valid(row) && progress.pages) {
+          hits = await this.find(r, undefined, skip, row.max_results, reject,progress,validScan);
+          if (report && validScan() && progress.pages) {
             coverage.push(`№${id} · страниц: ${progress.pages} · получено: ${progress.received} · карточек: ${progress.details}`);
           }
         } catch (e) {
@@ -432,20 +645,12 @@ export class Bot {
           await this.notify(`Поиск №${id}: ${safeError(e)}. Следующая проверка через 15 мин.`);
           return;
         }
-        if (!this.valid(row) || !this.healthy()) continue;
-        // Лимит выдачи не определяет число предложений: максимум один продавец за проход.
-        if (auto && hits.length) {
-          await this.offer(row, r, hits[0]);
-          found++;
-          hits = hits.slice(1);
-        }
-        const alerts = hits.filter(
-          (a) =>
-            !this.contacted(a) && !this.sql('SELECT 1 FROM visits WHERE rule=? AND ad=?').get(id, a.id),
-        );
+        if (!validScan()) continue;
+        this.listings.save(id,hits);
+        const alerts = this.listings.alerts(id,row.max_results);
         for (const group of digest(id, r, alerts)) {
-          if (!this.valid(row) || !this.healthy()) break;
-          await this.notify(group.text);
+          if (!validScan() || (!report && !this.alertsEnabled(id))) break;
+          await this.notify(group.text, [['📋 Актуальные статусы', `/results ${id} 0 open`]]);
           for (const a of group.items) mark(a, day * 30);
           found += group.items.length;
         }

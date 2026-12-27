@@ -13,7 +13,7 @@ PINS = {
     'darwin-arm64.tar.xz':'b44dda7ea8b483f634fc68905757ce3f75f20a52467d748a12dfc364eb605960',
     'darwin-x64.tar.xz':'9f749d88dc6e897408052afabe47634f9543b3f79a1e019324cbc8adba4c4862',
 }
-FILES = 'apple.js bot.js browser.js editor.js filters.js instance.js main.js menu.js network.js search.js telegram.js package.json'.split()
+FILES = 'apple.js bot.js browser.js editor.js filters.js instance.js listings.js main.js menu.js network.js search.js telegram.js package.json'.split()
 CACHE = Path(tempfile.gettempdir())/'kufar-build-cache'
 
 
@@ -73,7 +73,7 @@ def build(target,common):
     name=f'KufarAppleBot-{VERSION}-{platform}-{arch}.zip'
     ext='.cmd' if win else '.command'
     files=common|runtime(target)
-    for key in ('Start','Login'):
+    for key in ('Start','Login','Browse'):
         files[key+ext]=source('packaging/'+key+ext)
     files['.kufar-app']=VERSION.encode()
     manifest={k:hashlib.sha256(v).hexdigest() for k,v in sorted(files.items())}

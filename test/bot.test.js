@@ -87,6 +87,7 @@ test('повторное нажатие не восстанавливает ли
   await click(first);
   assert.equal(bot.row(1).remaining, 1);
   await bot.tick();
+  await bot.dispatch();
   await click(first);
   assert.equal(bot.row(1).remaining, 0);
   await say('/auto 1');
@@ -120,6 +121,7 @@ test('включение по кнопке после показа цены, о�
   assert.match(log.at(-1), /1400/);
   await click();
   await bot.tick(true);
+  await bot.dispatch();
   assert.equal(out.length, 1);
   assert.match(out[0], /1400 BYN/);
   await say(add + ' | до=1700');
@@ -127,6 +129,7 @@ test('включение по кнопке после показа цены, о�
   await click();
   assert.equal(bot.row(2).remaining, 1);
   await bot.tick(true);
+  await bot.dispatch();
   assert.equal(out.length, 1);
 });
 test('пауза во время подготовки не допускает отправки', async () => {
@@ -143,5 +146,6 @@ test('пауза во время подготовки не допускает о
   await click();
   assert.equal(bot.row(1).remaining, 1);
   await bot.tick(true);
+  await bot.dispatch();
   assert.equal(clicks, 0);
 });

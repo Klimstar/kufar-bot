@@ -29,11 +29,12 @@ class Release(unittest.TestCase):
                 data=z.read(exe)
                 if win:
                     self.assertIn('Install.cmd',names)
+                    self.assertIn('app/Browse.cmd',names)
                     self.assertEqual(data[:2],b'MZ')
                     off=struct.unpack_from('<I',data,60)[0]
                     self.assertEqual(struct.unpack_from('<H',data,off+4)[0],0xaa64 if arm else 0x8664)
                 else:
-                    for entry in ['Install.command',exe,'app/Start.command','app/Login.command']:
+                    for entry in ['Install.command',exe,'app/Start.command','app/Login.command','app/Browse.command']:
                         self.assertTrue((z.getinfo(entry).external_attr>>16)&0o111,entry)
                         if entry.endswith('command'):
                             self.assertNotIn(b'\r',z.read(entry))

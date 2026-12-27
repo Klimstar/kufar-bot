@@ -31,7 +31,7 @@ test('карточка: фильтрация, копейки и предложе
   assert.ok(match(r, a));
   assert.match(offerText(r, a), /1300,50 BYN/);
   for (const mod of [
-    { price_byn: 1000 },
+    { price_byn: 160001 },
     { category: 17030 },
     { subject: 'Копия iPhone 15 Pro' },
     { body: 'Синий АКБ 82%' },
@@ -48,7 +48,7 @@ test('неоднозначные параметры не игнорируютс�
     'iPhone 15 | -1',
     'iPhone | 1.222',
     'iPhone | 0',
-    'iPhone | 1450 | до=1000',
+    'iPhone | 1450 | от=1100; до=1000',
     'iPhone | 5 | памать=128',
     'iPhone | 5 | акб=101',
     'Samsung | 100',

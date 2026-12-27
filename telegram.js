@@ -16,7 +16,7 @@ export function bindIdentity(botId, owner, dir = '.local') {
     if (readFileSync(marker, 'utf8') === identity) return;
     throw Error('Эта папка связана с другим ботом или владельцем. Нужна отдельная папка.');
   }
-  if (['state.sqlite', 'chrome'].some((f) => existsSync(join(dir, f))))
+  if (['state.sqlite', 'chrome', 'chrome-browse'].some((f) => existsSync(join(dir, f))))
     throw Error('Найдены данные без привязки к владельцу. Запуск отменён.');
   writeFileSync(marker, identity, { flag: 'wx', mode: 0o600 });
 }
@@ -27,12 +27,12 @@ export function freshUpdate(u, started, now = Math.floor(Date.now() / 1000)) {
   if (['/stop', '/off', '/pause', '/cancel'].includes(command)) return true;
   if (
     cb &&
-    ['/menu', '/list', '/view', '/help', '/history', '/limits', '/new', '/models', '/edit', '/draft'].includes(
+    ['/menu', '/list', '/view', '/results', '/help', '/history', '/limits', '/new', '/models', '/edit', '/draft', '/daily', '/notifications'].includes(
       command,
     )
   )
     return true;
-  if (['/auto', '/confirm', '/erase'].includes(command))
+  if (['/auto', '/confirm', '/erase', '/daysave'].includes(command))
     return Number.isInteger(m?.date) && m.date >= started && now - m.date <= 180 && m.date <= now + 10;
   return !m?.date || now - m.date <= 300;
 }
@@ -169,11 +169,13 @@ export async function run({ BOT_TOKEN, OWNER_ID }) {
   let offset = Number(bot.sql('SELECT value FROM meta WHERE key=?').get(key)?.value || 0);
   console.log(`@${me.username} работает. Оставьте это окно открытым. Остановка: Ctrl+C.`);
   await publishMenu(api, OWNER_ID).catch((e) => console.warn('Меню команд: ' + safeError(e)));
-  await bot.home();
+  if (!bot.muted()) await bot.home();
   const timer = setInterval(() => bot.tick().catch((e) => console.error(safeError(e))), 1500);
+  const sender = setInterval(() => bot.dispatch().catch((e) => console.error(safeError(e))), 5000);
   process.once('SIGINT', () => {
     stopped = true;
     clearInterval(timer);
+    clearInterval(sender);
     console.log('Останавливаю…');
   });
   while (!stopped) {
@@ -202,6 +204,7 @@ export async function run({ BOT_TOKEN, OWNER_ID }) {
       console.error(safeError(e));
       if (/401|409/.test(e.message)) {
         clearInterval(timer);
+        clearInterval(sender);
         throw Error('Проверьте токен и убедитесь, что не запущена вторая копия бота.');
       }
       await delay(5000);
