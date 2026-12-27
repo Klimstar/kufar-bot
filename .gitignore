@@ -5,3 +5,4 @@ node_modules/
 *.sqlite*
 *.log
 playwright-report/
+__pycache__/

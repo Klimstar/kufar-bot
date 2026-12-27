@@ -1,7 +1,10 @@
 import { chromium } from 'playwright-core';
 import { route, isKufar } from './network.js';
-import { resolve } from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { resolve, posix, win32 } from 'node:path';
+import { homedir } from 'node:os';
+import { mkdirSync, existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 
 const equal = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 const write = 'button[data-name="write_button"]:visible,button[data-cy$="-btn-write"]:visible';
@@ -9,12 +12,12 @@ export async function withChrome(fn, { visible = false, temporary = false } = {}
   const link = await route();
   let ctx, b;
   try {
+    const executablePath = findChrome();
     const opts = {
-      channel: 'chrome',
+      ...(executablePath ? { executablePath } : { channel: 'chrome' }),
       headless: !visible,
       proxy: {
         server: link.server,
-        bypass: '.google.com,.gstatic.com,.googleapis.com,.recaptcha.net,.hcaptcha.com,.cloudflare.com',
       },
       args: ['--disable-quic'],
     };
@@ -40,21 +43,47 @@ async function cookies(page) {
   const decline = page.getByRole('button', { name: 'Отказаться', exact: true });
   await decline.click({ timeout: 2200 }).catch(() => {});
 }
-export function login() {
-  return withChrome(
-    async (p) => {
-      await p.goto('https://www.kufar.by/l', { waitUntil: 'domcontentloaded', timeout: 30000 });
-      await cookies(p);
-      await p
-        .getByText('Войти', { exact: true })
-        .first()
-        .click({ timeout: 5000 })
-        .catch(() => {});
-      console.log('Войдите на Куфаре сами. После входа закройте окно этого Chrome.');
-      if (!p.isClosed()) await p.waitForEvent('close', { timeout: 0 });
-    },
-    { visible: true },
-  );
+// Human login only. No browser control connection, credentials or CAPTCHA handling.
+export async function manualLogin(link, executable, launch = spawn) {
+  try {
+    const child = launch(
+      executable,
+      [
+        '--user-data-dir=' + resolve('.local/chrome'),
+        '--proxy-server=' + link.server,
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-background-mode',
+        '--disable-quic',
+        '--new-window',
+        'https://www.kufar.by/l',
+      ],
+      { stdio: 'ignore', shell: false },
+    );
+    console.log('В отдельном Chrome нажмите «Войти». После входа закройте это окно.' +
+      (process.platform === 'darwin' ? ' На Mac завершите отдельный Chrome через ⌘Q.' : ''));
+    const [code] = await once(child, 'exit');
+    if (code !== 0)
+      throw Error('Chrome завершился с ошибкой. Закройте окно входа и повторите вход.');
+  } finally {
+    await link.close();
+  }
+}
+export function findChrome(platform = process.platform, env = process.env, home = homedir(), exists = existsSync) {
+  if (platform === 'darwin') {
+    return ['/Applications', posix.join(home, 'Applications')]
+      .map(base => posix.join(base, 'Google Chrome.app/Contents/MacOS/Google Chrome'))
+      .find(file => exists(file));
+  }
+  if (platform === 'win32') return [env.ProgramFiles, env.LOCALAPPDATA, env['ProgramFiles(x86)']]
+    .filter(Boolean).map(base => win32.join(base, 'Google/Chrome/Application/chrome.exe'))
+    .find(file => exists(file));
+}
+export async function login() {
+  const chrome = findChrome();
+  if (!chrome) throw Error('Не найден Google Chrome.');
+  mkdirSync('.local', { recursive: true });
+  return manualLogin(await route(), chrome);
 }
 function onItem(page, item) {
   const u = new URL(page.url());

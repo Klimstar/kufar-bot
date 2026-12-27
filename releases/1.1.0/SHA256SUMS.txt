@@ -1,0 +1,4 @@
+30add6e85c163118c6b373293dd8473b50c1ee3ef63fb905f6ac34d19a1e535a  KufarAppleBot-1.1.0-windows-x64.zip
+23d13587b4e76dc07d0b2b8990535c9da8e052cebe473b4d1fbcc900e0f88a30  KufarAppleBot-1.1.0-windows-arm64.zip
+2b5b1d3dee52e4fcea71443c754feca58c7ec238b7f39c64aa51383054ff747d  KufarAppleBot-1.1.0-macos-arm64.zip
+7d5303d0eaf4f3c7d1c277aeaee4d313c5839f35a7d86c3214bb7da28204c654  KufarAppleBot-1.1.0-macos-x64.zip

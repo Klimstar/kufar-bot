@@ -1,5 +1,7 @@
 import { search, rule, money } from './search.js';
-import { withChrome, openItem, login } from './browser.js';
+import { withChrome, openItem, login, findChrome } from './browser.js';
+import { lock } from './instance.js';
+import { DatabaseSync } from 'node:sqlite';
 import { local, setup, run, bindIdentity } from './telegram.js';
 import { safeError } from './bot.js';
 
@@ -28,7 +30,19 @@ async function check() {
   console.log('Проверка без отправки завершена.');
 }
 try {
+  if (!['check','diagnose'].includes(process.argv[2])) {
+    const instance = lock();
+    // An in-flight tick can still use Chrome and SQLite after polling stops.
+    process.once('exit', () => instance.close());
+  }
   switch (process.argv[2]) {
+    case 'diagnose': {
+      const db = new DatabaseSync(':memory:');
+      const {version} = db.prepare('select sqlite_version() as version').get();
+      db.close();
+      console.log(`KufarAppleBot OK · ${process.platform} ${process.arch} · Node ${process.version} · SQLite ${version} · Chrome: ${findChrome() ? 'да' : 'нет'}`);
+      break;
+    }
     case 'check':
       await check();
       break;
@@ -47,7 +61,8 @@ try {
       let cfg = local();
       if (!cfg) {
         cfg = await setup();
-        await login();
+        if (findChrome()) await login();
+        else console.log('Google Chrome не найден. Доступны уведомления. Для предложений установите Chrome и откройте Login.');
       }
       await run(cfg);
       break;

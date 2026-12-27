@@ -1,17 +1,8 @@
 import { getJSON } from './network.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const families = {
-  iphone: 17010,
-  ipad: 17050,
-  macbook: 16040,
-  'apple watch': 17090,
-  airpods: 5100,
-  'mac mini': 16020,
-  'mac studio': 16020,
-  'mac pro': 16020,
-  imac: 16020,
-};
+import { families, normalizeModel, matchesModel } from './apple.js';
+import {parseFilters,any,accepts,acceptsAny,regionName} from './filters.js';
 const clean = (s) =>
   String(s ?? '')
     .toLowerCase()
@@ -40,60 +31,21 @@ function amount(s) {
     throw Error('Цена в BYN: например 1400 или 1400,50.');
   return Math.round(Number(s.replace(',', '.')) * 100);
 }
-const aliases = {
-  ram: 'озу',
-  ssd: 'память',
-  накопитель: 'память',
-  экран: 'диагональ',
-  батарея: 'акб',
-  процессор: 'чип',
-  регион: 'город',
-};
-const numeric = { память: 32768, озу: 1024, акб: 100, год: 2100, мм: 100, диагональ: 50 };
-const choice = {
-  состояние: ['бу', 'новое'],
-  продавец: ['частник', 'магазин', 'все'],
-  доставка: ['да', 'нет'],
-  торг: ['да', 'нет'],
-  cellular: ['да', 'нет'],
-};
 export function rule(source) {
   const parts = source
     .trim()
     .split('|')
     .map((s) => s.trim());
   const [query, price, ...tail] = parts;
-  const q = clean(query).replace(/^apple (?!watch)/, '');
+  const q = normalizeModel(query);
   const family = Object.keys(families).find((k) => q === k || q.startsWith(k + ' '));
   if (!family || query.length > 70 || !price || source.length > 500)
     throw Error('Формат: iPhone 15 Pro | 1400 | память=128; город=Минск');
-  const offer = amount(price),
-    f = Object.create(null);
-  for (const entry of tail
-    .join(';')
-    .split(';')
-    .filter((s) => s.trim())) {
-    const pair = entry.split('=').map(clean);
-    const k = Object.hasOwn(aliases, pair[0]) ? aliases[pair[0]] : pair[0];
-    let v = k === 'исключить' ? entry.split('=')[1]?.split(',').map(clean).join(',') : pair[1];
-    const fail = () => {
-      throw Error('Проверьте фильтр «' + entry.trim() + '». Список: /help');
-    };
-    if (pair.length !== 2 || !v || Object.hasOwn(f, k)) fail();
-    if (k === 'до' || k === 'от') v = amount(v);
-    else if (Object.hasOwn(numeric, k)) {
-      if (!/^\d+(?:\.\d+)?%?$/.test(v) || (v.endsWith('%') && k !== 'акб')) fail();
-      v = Number(v.replace('%', ''));
-      if (!v || v > numeric[k] || (k !== 'диагональ' && !Number.isInteger(v))) fail();
-    } else if (Object.hasOwn(choice, k)) {
-      if (k === 'состояние') v = v.replace('б/у', 'бу');
-      if (!choice[k].includes(v)) fail();
-    } else if (!['город', 'цвет', 'чип', 'sim', 'исключить', 'слова'].includes(k) || !words(v)) fail();
-    f[k] = v;
-  }
+  const offer=amount(price);
+  const {f,optional}=parseFilters(tail.join(';').split(';').filter(s=>s.trim()),clean,amount);
   if (f.до && Math.max(offer, f.от || 0) > f.до)
     throw Error('Верхняя граница ниже предложения или минимума.');
-  return { source, query: q, family, cat: families[family], offer, f: { продавец: 'частник', ...f } };
+  return { source, query: q, family, cat: families[family], offer, f, optional };
 }
 export function ad(raw) {
   const p = Object.fromEntries(
@@ -116,7 +68,6 @@ export function ad(raw) {
     place: [p.region, p.area].filter(Boolean).join(' · '),
   };
 }
-const variant = /^iphone (\d{1,2}(?:e|s)?|xs|xr|x|se|air)(?: (pro max|pro|mini|plus|max|air))?(?= |$)/;
 function basic(r, a) {
   const { p, price, cat, company, title } = a,
     { f } = r;
@@ -140,25 +91,13 @@ function basic(r, a) {
     )
   )
     return false;
-  const model = words(p.phones_model).replace(/^apple /, '');
-  if (!contains(t, r.query) && !contains(model, r.query)) return false;
-  const wanted = words(r.query).match(variant)?.[0];
-  if (wanted) {
-    const actual = t
-      .match(/(?:^| )iphone .*/)?.[0]
-      .trim()
-      .match(variant)?.[0];
-    if (
-      (actual && actual !== wanted) ||
-      (model.startsWith('iphone ') && model.match(variant)?.[0] !== wanted)
-    )
-      return false;
-  }
-  if (f.город && ![p.area, p.region].includes(f.город)) return false;
+  const model = Object.entries(p).find(([key,value])=>key.endsWith('_model') && value)?.[1];
+  if (!matchesModel(r.query,title,model)) return false;
+  if (f.город && !any(f.город,v=>[p.area,regionName(p.region)].includes(v))) return false;
   if (f.состояние && p.condition?.replace('б/у', 'бу') !== f.состояние) return false;
   if (f.доставка && (p.delivery_enabled === 'да' || p.delivery_pro === 'да') !== (f.доставка === 'да'))
     return false;
-  if (f.sim && p.phablet_phones_sim && !contains(p.phablet_phones_sim, f.sim)) return false;
+  if (f.sim && p.phablet_phones_sim && !any(f.sim,v=>contains(p.phablet_phones_sim,v))) return false;
   return true;
 }
 const colors = {
@@ -200,11 +139,11 @@ export function match(r, a) {
     /(?:128|256|512|1024)\s*\/\s*(?:128|256|512|1024)/.test(title)
   )
     return false;
-  if (f.исключить && f.исключить.split(',').some((s) => s.trim() && text.includes(s.trim())))
+  if (f.исключить && any(f.исключить,s=>text.includes(s)))
     return false;
-  if (f.слова && !contains(text, f.слова)) return false;
-  if (f.цвет && !hasColor(param(/_color$/) || text, f.цвет)) return false;
-  if (f.sim && !contains(p.phablet_phones_sim || text, f.sim)) return false;
+  if (f.слова && !any(f.слова,v=>contains(text,v))) return false;
+  if (f.цвет && !any(f.цвет,v=>hasColor(param(/_color$/)||text,v))) return false;
+  if (f.sim && !any(f.sim,v=>contains(p.phablet_phones_sim||text,v))) return false;
   if (
     f.торг &&
     (p.auction === 'торг уместен' || /торг уместен|возможен торг/.test(text)) !== (f.торг === 'да')
@@ -215,15 +154,14 @@ export function match(r, a) {
     (p.phablet_tablets_cellular === 'да' || contains(title, 'cellular')) !== (f.cellular === 'да')
   )
     return false;
-  if (f.год && !contains(text, f.год)) return false;
-  if (f.мм && !new RegExp(`(?:^|\\D)${f.мм}\\s*(мм|mm)`).test(text)) return false;
-  if (f.чип) {
-    const chip = param(/_processor$/) || text;
-    if (
-      !contains(chip, f.чип) ||
-      (/^m\d+$/.test(f.чип) && new RegExp(f.чип + ' (max|pro|ultra)').test(chip))
-    )
-      return false;
+  if(f.год&&!acceptsAny(r,'год',[...text.matchAll(/(?<!\d)(19\d\d|20\d\d|2100)(?!\d)/g)].map(m=>Number(m[1]))))return false;
+  if(f.мм&&!acceptsAny(r,'мм',[...text.matchAll(/(?<!\d)(\d{1,3})\s*(?:мм|mm)/g)].map(m=>Number(m[1]))))return false;
+  if(f.чип){
+    const chip=words(normalizeModel(param(/_processor$/)||text));
+    if(!any(f.чип,value=>{
+      const v=words(normalizeModel(value));
+      return contains(chip,v)&&!(/^m\d+$/.test(v)&&new RegExp(`\\b${v} (max|pro|ultra)\\b`).test(chip));
+    }))return false;
   }
   const pair = text.match(
     /(?:^|\D)(4|8|12|16|18|24|32|36|48|64|96|128)\s*(?:gb|гб)?\s*\/\s*(64|128|256|512|1024|2048|4096|8192)(?!\d)/,
@@ -231,14 +169,17 @@ export function match(r, a) {
   // Выделяем подписи ОЗУ до поиска накопителя, независимо от порядка единиц и метки.
   const ramLabel = /(?:оперативн[а-я]*(?:\s+памят[а-я]*)?|ram|озу|unified memory)/.source;
   const ramSize = /(\d{1,3})(?!\d)\s*(?:gb|гб)?/.source;
-  const ramPattern = new RegExp(`(?:${ramLabel}\\s*[:=-]?\\s*${ramSize}|(?<!\\d)${ramSize}\\s*${ramLabel})`, 'g');
+  const ramPattern = new RegExp(
+    `(?:${ramLabel}\\s*[:=-]?\\s*${ramSize}|(?<!\\d)${ramSize}\\s*${ramLabel})`,
+    'g',
+  );
   let labeledRam;
   const storageText = text.replace(ramPattern, (_, after, before) => {
     labeledRam ??= Number(after || before);
     return ' ';
   });
   const ram = capacity(param(/_ram$/)) || Number(pair?.[1]) || labeledRam;
-  if (f.озу && ram !== f.озу) return false;
+  if (!accepts(r,'озу',ram))return false;
   if (f.память) {
     const fromField = capacity(param(/_memory$|_hdd_volume$/));
     const sizes = [
@@ -247,7 +188,7 @@ export function match(r, a) {
       ),
     ].map((m) => capacity(m[1]) || Number(m[1]));
     const disk = fromField || Number(pair?.[2]) || ([...new Set(sizes)].length === 1 ? sizes[0] : null);
-    if (disk !== f.память) return false;
+    if ((!disk&&sizes.length)||!accepts(r,'память',disk))return false;
   }
   if (f.диагональ) {
     const field = param(/_diagonal$/) || '';
@@ -258,7 +199,7 @@ export function match(r, a) {
         text.match(/(\d{1,2}(?:\.\d)?)\s*(?:["“”″]|''|дюйм)/)?.[1] ||
           title.match(/(?:macbook|ipad)(?: air| pro| mini)? (1[013456](?:\.\d)?)(?!\d)/)?.[1],
       );
-    if (d !== f.диагональ && !(Number.isInteger(f.диагональ) && Math.floor(d) === f.диагональ))
+    if (!accepts(r,'диагональ',d))
       return false;
   }
   if (f.акб) {
@@ -266,7 +207,7 @@ export function match(r, a) {
       text.match(/(?:акб|батаре\S*|емкост\S*|battery|аккум\S*)[^\d%]{0,20}(100|\d{2})\s*%/)?.[1] ||
         text.match(/(100|\d{2})\s*%\s*(?:акб|батаре|аккум)/)?.[1],
     );
-    if (!(battery >= f.акб)) return false;
+    if (!accepts(r,'акб',battery)) return false;
   }
   return true;
 }
@@ -284,24 +225,51 @@ export async function detail(id, get = request) {
   if (String(result?.ad_id) !== String(id)) throw Error('Карточка недоступна');
   return ad(result);
 }
-export async function search(r, get = request, skip = () => false, limit = 5, reject = () => {}) {
-  const args = new URLSearchParams({ query: r.query, cat: r.cat, size: 100 });
-  const data = await get('/search-api/v2/search/rendered-paginated?' + args);
-  if (!Array.isArray(data.ads)) throw Error('Изменился формат поиска');
-  const rows = [];
-  let budget = 8;
-  for (const raw of data.ads) {
-    const item = ad(raw);
-    if (!basic(r, item) || skip(item)) continue;
-    let full;
-    try {
-      full = await detail(item.id, get);
-    } catch (e) {
-      if (!/HTTP 404|HTTP 410/.test(e.message)) throw e;
-    }
-    if (full && match(r, full) && !skip(full)) rows.push(full);
-    else reject(item);
-    if (!--budget || rows.length >= limit) break;
-  }
-  return rows;
+const regions = new Map(['брестская область','гомельская область','гродненская область','могилевская область','минская область','витебская область','минск'].map((name,i)=>[name,String(i+1)]));
+export function serverQuery(r){
+  const {f}=r;
+  const query=new URLSearchParams({query:r.query,cat:r.cat,size:100,sort:'lst.d',prc:`r:${Math.max(r.offer,f.от||0)},${f.до??100000000000}`});
+  if(f.продавец==='частник'||f.продавец==='магазин')query.set('cmp',f.продавец==='частник'?'0':'1');
+  if(f.состояние==='бу'||f.состояние==='новое')query.set('cnd',f.состояние==='бу'?'1':'2');
+  if(regions.has(f.город))query.set('rgn',regions.get(f.город));
+  if(f.доставка==='да'&&f.продавец==='частник')query.set('dle','1');
+  return query;
+}
+// Start with the newest page on every pass; a bounded continuation never replaces it.
+export async function search(r,get=request,skip=()=>false,limit=5,reject=()=>{},state={},valid=()=>true){
+ const query=serverQuery(r);
+ const key=JSON.stringify([r.source,query.toString()]);
+ const resume=state.key===key&&state.until>Date.now()?state.cursor:null;
+ Object.assign(state,{key,cursor:null,until:Date.now()+30*60*1000,pages:0,received:0,details:0});
+ const checked=new Set(),cursors=new Set(),rows=[];
+ const budget=limit<=5?8:Math.min(75,limit+Math.ceil(limit/2));
+ let cursor=null;
+ while(state.pages<4 && valid()){
+   if(cursor){query.set('cursor',cursor);cursors.add(cursor)}
+   const path='/search-api/v2/search/rendered-paginated?'+query;
+   let data;
+   try{data=await get(path)}catch(e){
+     if(cursor && cursor===resume && /HTTP (400|422)/.test(e.message))break;
+     throw e;
+   }
+   if(!Array.isArray(data.ads))throw Error('Изменился формат поиска');
+   state.pages++; state.received+=data.ads.length;
+   if(!data.ads.length)break;
+   for(const raw of data.ads){
+     if(!valid())return [];
+     const item=ad(raw);
+     if(!basic(r,item)||checked.has(item.id)||skip(item,rows.length))continue;
+     checked.add(item.id);state.details++;
+     let full;
+     try{full=await detail(item.id,get)}catch(e){if(!/HTTP 404|HTTP 410/.test(e.message))throw e;}
+     if(!valid())return [];
+     if(full&&match(r,full)&&!skip(full,rows.length))rows.push(full);else reject(item);
+     if(state.details>=budget||rows.length>=limit){state.cursor=cursor||resume||null;return rows;}
+   }
+   const next=data.pagination?.pages?.find(p=>p.label==='next')?.token;
+   if(typeof next!=='string'||!next||next.length>2048||cursors.has(next))break;
+   cursor=state.pages===1&&resume?resume:next;
+   if(state.pages===4)state.cursor=cursor;
+ }
+ return rows;
 }

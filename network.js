@@ -25,6 +25,21 @@ export function pickAddress(
 }
 export const isKufar = (host) => /^(?:[a-z0-9-]+\.)*kufar\.by$/i.test(host);
 
+// Only the specific TLS hosts required by the login page, not all Google domains.
+const loginHosts = new Set([
+  'www.google.com',
+  'www.gstatic.com',
+  'www.recaptcha.net',
+  'recaptcha.google.com',
+  'fonts.gstatic.com',
+  'fonts.googleapis.com',
+  'accounts.google.com',
+  'accounts.gstatic.com',
+  'ssl.gstatic.com',
+  'apis.google.com',
+]);
+export const allowedHost = (host) => isKufar(host) || loginHosts.has(host.toLowerCase());
+
 export function getJSON(path) {
   return new Promise((resolve, reject) => {
     const req = https.get(
@@ -74,7 +89,7 @@ export async function route() {
   });
   server.on('connect', (req, client, head) => {
     const [host, port, ...extra] = req.url.split(':');
-    if (!isKufar(host) || port !== '443' || extra.length)
+    if (!allowedHost(host) || port !== '443' || extra.length)
       return client.end('HTTP/1.1 403 Forbidden\r\n\r\n');
     const dest = net.connect({ host, port: 443, localAddress, family: 4 }, () => {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');

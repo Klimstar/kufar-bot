@@ -4,6 +4,7 @@ import { Writable } from 'node:stream';
 import { writeFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Bot, safeError } from './bot.js';
+import { commands } from './menu.js';
 
 import { join } from 'node:path';
 const path = '.local/telegram.json';
@@ -24,7 +25,14 @@ export function freshUpdate(u, started, now = Math.floor(Date.now() / 1000)) {
     m = cb?.message ?? u.message;
   const command = (cb?.data ?? m?.text ?? '').trim().toLowerCase().split(/[\s@]/)[0];
   if (['/stop', '/off', '/pause', '/cancel'].includes(command)) return true;
-  if (['/auto', '/confirm'].includes(command))
+  if (
+    cb &&
+    ['/menu', '/list', '/view', '/help', '/history', '/limits', '/new', '/models', '/edit', '/draft'].includes(
+      command,
+    )
+  )
+    return true;
+  if (['/auto', '/confirm', '/erase'].includes(command))
     return Number.isInteger(m?.date) && m.date >= started && now - m.date <= 180 && m.date <= now + 10;
   return !m?.date || now - m.date <= 300;
 }
@@ -62,7 +70,12 @@ export function ownerFrom(u, key) {
   if (m?.chat?.type === 'private' && m.from?.id === m.chat.id && m.text === '/start ' + key)
     return m.from.id;
 }
+export async function publishMenu(api, chat_id) {
+  await api('setMyCommands', { scope: { type: 'chat', chat_id }, language_code: '', commands });
+  await api('setChatMenuButton', { chat_id, menu_button: { type: 'commands' } });
+}
 export function buttons(items) {
+  if (items.keyboard) return items;
   return { inline_keyboard: items.map(([text, callback_data]) => [{ text, callback_data }]) };
 }
 export function local() {
@@ -119,6 +132,24 @@ export async function setup() {
   }
   throw Error('Время привязки истекло. Запустите ещё раз.');
 }
+export function notifier(api, chat_id) {
+  return async (text, items, message_id) => {
+    const body = {
+      chat_id,
+      text,
+      link_preview_options: { is_disabled: true },
+      reply_markup: items ? buttons(items) : undefined,
+    };
+    if (message_id && body.reply_markup?.inline_keyboard) {
+      try {
+        return await api('editMessageText', { ...body, message_id });
+      } catch (e) {
+        if (e.message !== 'Telegram: 400') throw e;
+      }
+    }
+    return api('sendMessage', body);
+  };
+}
 export async function run({ BOT_TOKEN, OWNER_ID }) {
   const api = telegram(BOT_TOKEN);
   const me = await api('getMe');
@@ -127,13 +158,7 @@ export async function run({ BOT_TOKEN, OWNER_ID }) {
   const started = Math.floor(Date.now() / 1000);
   let lastPoll = 0,
     stopped = false;
-  const notify = (text, items) =>
-    api('sendMessage', {
-      chat_id: OWNER_ID,
-      text,
-      link_preview_options: { is_disabled: true },
-      reply_markup: items ? buttons(items) : undefined,
-    });
+  const notify = notifier(api, OWNER_ID);
   const bot = new Bot({
     file: '.local/state.sqlite',
     owner: OWNER_ID,
@@ -143,10 +168,8 @@ export async function run({ BOT_TOKEN, OWNER_ID }) {
   const key = `tg:${me.id}:${OWNER_ID}`;
   let offset = Number(bot.sql('SELECT value FROM meta WHERE key=?').get(key)?.value || 0);
   console.log(`@${me.username} работает. Оставьте это окно открытым. Остановка: Ctrl+C.`);
-  await notify('Куфар подключён к Telegram. Реальная автоотправка отключена. /help', [
-    ['Новый поиск', '/new'],
-    ['Мои поиски', '/list'],
-  ]);
+  await publishMenu(api, OWNER_ID).catch((e) => console.warn('Меню команд: ' + safeError(e)));
+  await bot.home();
   const timer = setInterval(() => bot.tick().catch((e) => console.error(safeError(e))), 1500);
   process.once('SIGINT', () => {
     stopped = true;

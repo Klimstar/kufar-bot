@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Общий сбор объявлений · Apple на Куфаре</title>
+<style>
+:root{--ink:#f1f5f9;--muted:#b3c2d7;--line:#283750;--paper:#0b1426;--cyan:#22d3ee;--green:#34d399;--violet:#a78bfa;--rose:#fb7185;--mono:'JetBrains Mono',Consolas,'Courier New',monospace}
+*{box-sizing:border-box}
+body{margin:0;background:#020617;color:var(--ink);font:16px/1.53 'Segoe UI',Arial,sans-serif}
+main{width:min(1280px,93%);margin:auto;padding:30px 0 22px}
+h1,h2,h3,p,figure,ol,ul{margin:0}ul,ol{padding:0;list-style:none}p,li{color:var(--muted);text-wrap:pretty}strong{color:var(--ink);font-weight:600}
+.mast,footer,.cap{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 20px}
+.mast{padding-bottom:17px;border-bottom:1px solid var(--line);font:600 14px/1.4 var(--mono)}
+.state,.tag,.step{font:600 13px/1.4 var(--mono);letter-spacing:.065em;text-transform:uppercase}
+.state,.tag{display:inline-flex;align-items:center;gap:10px;color:var(--cyan)}
+.state:before,.tag:before{content:'';background:currentColor;width:8px;height:8px;border-radius:50%;flex:none}
+@media(prefers-reduced-motion:no-preference){.state:before{animation:pulse 3.2s ease-in-out infinite}@keyframes pulse{50%{opacity:.42}}}
+h1{font-size:clamp(34px,4.2vw,56px);letter-spacing:-.04em;line-height:1.16;margin:23px 0 6px;padding-bottom:.16em;text-wrap:balance}
+.lead{max-width:885px;font-size:clamp(17px,1.55vw,20px);line-height:1.45}
+.content{margin-top:27px}
+figure,article{border:1px solid var(--line);border-radius:14px;background:var(--paper)}
+.cap{padding:16px 22px;border-bottom:1px solid var(--line)}
+h2{font-size:21px;letter-spacing:-.018em;line-height:1.3}
+.cap span,footer{font:14px/1.45 var(--mono);color:var(--muted)}
+.plot{background:#080f20}
+svg{display:block;width:100%;height:auto}.library{position:absolute;width:0;height:0}.tall{display:none}
+.node{color:#a6b6ce;--tint:rgba(30,41,59,.5)}.logic{color:var(--green);--tint:rgba(6,78,59,.4)}.db{color:var(--violet);--tint:rgba(76,29,149,.4)}.owner{color:var(--cyan);--tint:rgba(8,51,68,.4)}.safe{color:var(--rose);--tint:rgba(136,19,55,.4)}
+.node rect{fill:#0f172a}.node rect+rect{fill:var(--tint);stroke:currentColor;stroke-width:1.5}
+.node text{font:16px 'Segoe UI',Arial,sans-serif;fill:#d7e1ef}.node .label{font:600 13px var(--mono);letter-spacing:.055em;fill:currentColor}.node .name{font:600 21px 'Segoe UI',Arial,sans-serif;fill:white}
+.icon{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+.flow,.guard{fill:none;stroke:#9cb4cd;stroke-width:2;marker-end:url(#arrow)}.guard{stroke:var(--rose);stroke-dasharray:6 5;marker-end:url(#rose)}
+figcaption{padding:15px 22px;display:flex;gap:10px 32px;flex-wrap:wrap;border-top:1px solid var(--line);font-size:15px;color:var(--muted)}
+figcaption span{display:flex;align-items:center;gap:10px}figcaption span:before{content:'';width:30px;flex:none;border-top:2px solid #9cb4cd}figcaption span+span:before{border-top:2px dashed var(--rose)}
+.notes{display:grid;grid-template-columns:1.08fr 1fr 1fr;gap:14px;margin-top:16px}
+article{padding:21px 22px}.tag.current{color:var(--green)}.tag.data{color:#bda4ff}.tag.risk{color:#ff93a3}
+h3{font-size:21px;line-height:1.25;letter-spacing:-.017em;margin:10px 0}article p+p{margin-top:11px}
+code{font: .94em var(--mono);color:#e2e8f0}
+.next{margin:32px 0 20px}.next>p{margin-top:7px;max-width:880px}
+ol{display:grid;grid-template-columns:repeat(4,1fr);margin:20px 0 25px;gap:20px}
+ol li{border-top:1px solid #415978;padding:13px 10px 0 0}.step{color:var(--cyan);display:block;margin-bottom:6px}
+footer{border-top:1px solid var(--line);padding-top:13px}a{color:#83e8f7;text-decoration-thickness:1px;text-underline-offset:4px;padding:12px 0}a:hover{color:white}a:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+@media(max-width:1060px){.wide{display:none}.tall{display:block;max-width:260px;margin:auto}.content{display:grid;grid-template-columns:minmax(290px,.85fr) 1.15fr;gap:15px}.notes{grid-template-columns:1fr;margin:0}.cap{display:block}.cap span{display:block;margin-top:4px}figure{display:flex;flex-direction:column}.plot{flex:auto;display:flex;align-items:center;background-image:linear-gradient(90deg,#17233a55 1px,transparent 1px),linear-gradient(#17233a55 1px,transparent 1px);background-size:40px 40px}ol{grid-template-columns:repeat(2,1fr)}article{padding:clamp(18px,2.6vw,27px);font-size:clamp(16px,1.9vw,19px)}}
+@media(max-width:720px){main{width:calc(100% - 32px);padding-top:20px}.content{display:block}.notes{margin-top:14px}.tall{max-width:280px}.cap,figcaption{padding:15px 17px}article{padding:18px}h1{margin-top:19px}.state,.tag,.step{font-size:12px}.mast{gap:10px}.next{margin-top:25px}footer{display:block}footer a{display:block;width:fit-content}}
+@media(max-width:510px){ol{grid-template-columns:1fr;gap:14px}.lead{font-size:17px}.next h2{font-size:23px}}
+@media print{body{print-color-adjust:exact}main{width:100%;padding-top:0}.wide{display:block}.tall{display:none}.content{display:block}.notes{grid-template-columns:repeat(3,1fr);margin-top:14px}figure,article,.next{break-inside:avoid}article{padding:12px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="mast"><span>Apple на Куфаре / Архитектура</span><span class="state">Предложение на будущее</span></div>
+  <h1>Общий сбор, отдельные правила</h1>
+  <p class="lead">Если несколько поисков находят одно устройство, карточку можно сохранить один раз и проверить по каждому правилу локально. Совпадение само по себе не даёт права писать продавцу.</p>
+</header>
+<!-- Общие элементы двух компоновок. Все шрифты и графика локальные. -->
+<svg class="library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#1e293b" stroke-width=".8"/></pattern>
+  <marker id="arrow" viewBox="0 0 10 8" markerWidth="6" markerHeight="5" refX="9" refY="4" orient="auto"><path d="M0 0L10 4 0 8Z" fill="#9cb4cd"/></marker>
+  <marker id="rose" viewBox="0 0 10 8" markerWidth="6" markerHeight="5" refX="9" refY="4" orient="auto"><path d="M0 0L10 4 0 8Z" fill="#fb7185"/></marker>
+  <g id="source" class="node">
+    <rect width="200" height="126" rx="8"/><rect width="200" height="126" rx="8"/>
+    <path class="icon" d="M167 14h18v16h-18zM167 19h18M171 23h7M171 26h10"/>
+    <text class="label" x="15" y="27">01 / ИСТОЧНИК</text><text class="name" x="15" y="59">Куфар</text>
+    <text x="15" y="86">Веб-выдача</text><text x="15" y="108">и детали карточек</text>
+  </g>
+  <g id="collector" class="node logic">
+    <rect width="200" height="126" rx="8"/><rect width="200" height="126" rx="8"/>
+    <path class="icon" d="M166 14h5l7 8h8M166 22h12M166 30h5l7-8M182 18l4 4-4 4"/>
+    <text class="label" x="15" y="27">02 / ЧТЕНИЕ</text><text class="name" x="15" y="59">Сборщик</text>
+    <text x="15" y="86">Объединяет близкие</text><text x="15" y="108">запросы по плану</text>
+  </g>
+  <g id="storage" class="node db">
+    <rect width="200" height="126" rx="8"/><rect width="200" height="126" rx="8"/>
+    <path class="icon" d="M167 16a9 3 0 1 0 18 0a9 3 0 1 0-18 0v12a9 3 0 0 0 18 0V16M167 22a9 3 0 0 0 18 0"/>
+    <text class="label" x="15" y="27">03 / ДАННЫЕ</text><text class="name" x="15" y="59">SQLite</text>
+    <text x="15" y="86">Объявления</text><text x="15" y="108">и история цен</text>
+  </g>
+  <g id="matcher" class="node logic">
+    <rect width="200" height="126" rx="8"/><rect width="200" height="126" rx="8"/>
+    <path class="icon" d="M166 17h5m5 0h10M166 27h11m5 0h4M171 14h5v6h-5zM177 24h5v6h-5z"/>
+    <text class="label" x="15" y="27">04 / ПРОВЕРКА</text><text class="name" x="15" y="59">Отбор на ПК</text>
+    <text x="15" y="86">Каждое правило</text><text x="15" y="108">проверяется отдельно</text>
+  </g>
+  <g id="alerts" class="node owner">
+    <rect width="200" height="126" rx="8"/><rect width="200" height="126" rx="8"/>
+    <path class="icon" d="M166 14h20v13h-11l-5 4v-4h-4zM171 19h10M171 22h7"/>
+    <text class="label" x="15" y="27">А / ВЛАДЕЛЬЦУ</text><text class="name" x="15" y="59">Telegram</text>
+    <text x="15" y="86">Карточка и причины</text><text x="15" y="108">совпадения</text>
+  </g>
+  <g id="offer" class="node safe">
+    <rect width="200" height="126" rx="8"/><rect width="200" height="126" rx="8"/>
+    <path class="icon" d="M168 20h16v11h-16zM171 20v-3a5 5 0 0 1 10 0v3M176 24v3"/>
+    <text class="label" x="15" y="27">Б / ПРОДАВЦУ</text><text class="name" x="15" y="59">Предложение</text>
+    <text x="15" y="86">Только с разрешения</text><text x="15" y="108">и после сверки</text>
+  </g>
+</defs>
+</svg>
+<div class="content">
+<figure aria-labelledby="map-title">
+  <div class="cap"><h2 id="map-title">Путь объявления в будущей системе</h2><span>План · не запущено</span></div>
+  <div class="plot">
+    <svg class="wide" viewBox="0 0 1200 322" role="img" aria-labelledby="wide-title wide-desc" xmlns="http://www.w3.org/2000/svg">
+      <title id="wide-title">От Куфара до владельца и продавца</title>
+      <desc id="wide-desc">Сборщик читает Куфар и обновляет SQLite. Локальный отбор проверяет правила. Уведомления получает владелец в Telegram. Ветка предложения продавцу требует отдельного разрешения и повторной проверки.</desc>
+      <rect width="1200" height="322" fill="url(#grid)"/>
+      <path class="flow" d="M220 161H257"/><path class="flow" d="M460 161H497"/><path class="flow" d="M700 161H737"/>
+      <path class="flow" d="M940 161H960V81H977"/><path class="guard" d="M960 161V241H977"/><circle cx="960" cy="161" r="3" fill="#dbeafe"/>
+      <use href="#source" x="20" y="98"/><use href="#collector" x="260" y="98"/><use href="#storage" x="500" y="98"/><use href="#matcher" x="740" y="98"/>
+      <use href="#alerts" x="980" y="18"/><use href="#offer" x="980" y="178"/>
+    </svg>
+    <svg class="tall" viewBox="0 0 260 982" role="img" aria-labelledby="tall-title tall-desc" xmlns="http://www.w3.org/2000/svg">
+      <title id="tall-title">От Куфара до владельца и продавца</title>
+      <desc id="tall-desc">Сборщик получает объявления Куфара, SQLite хранит карточки и цены. После локального отбора уведомления идут владельцу в Telegram. Предложение продавцу — отдельное действие с разрешением и повторной сверкой.</desc>
+      <path class="flow" d="M130 142V179"/><path class="flow" d="M130 308V345"/><path class="flow" d="M130 474V511"/><path class="flow" d="M130 640V677"/>
+      <path class="guard" d="M130 660H246V909H233"/><circle cx="130" cy="660" r="3" fill="#dbeafe"/>
+      <use href="#source" x="30" y="16"/><use href="#collector" x="30" y="182"/><use href="#storage" x="30" y="348"/><use href="#matcher" x="30" y="514"/>
+      <use href="#alerts" x="30" y="680"/><use href="#offer" x="30" y="846"/>
+    </svg>
+  </div>
+  <figcaption><span>Данные и уведомления</span><span>Контакт с продавцом по отдельному разрешению</span></figcaption>
+</figure>
+<div class="notes">
+  <article>
+    <span class="tag current">Сейчас</span>
+    <h3>Поиск по каждому правилу</h3>
+    <p>Личный бот на Node.js читает Куфар напрямую через <code>network.js</code>. Условия проверяет локально. Правила, отметки о просмотре и историю контактов хранит в SQLite.</p>
+    <p><strong>В версии 1.1.0:</strong> ограниченный обход страниц, серверные условия с локальной перепроверкой, каталог семейств и вариантов Apple с разными написаниями, альтернативы и диапазоны.</p>
+  </article>
+  <article>
+    <span class="tag data">После перехода</span>
+    <h3>Одна карточка для разных поисков</h3>
+    <p>Один поиск ищет iPhone 15 Pro в Минске, другой — с нужным объёмом памяти. Если подходят оба, владелец увидит карточку с обеими причинами, а не два сообщения.</p>
+    <p>Повторный обход не добавляет ту же цену в историю. <strong>Если карточка не попала в выборку, это не означает продажу.</strong></p>
+  </article>
+  <article>
+    <span class="tag risk">Сохранить при переходе</span>
+    <h3>Защита от повторного контакта</h3>
+    <p>Владелец подтверждает условия, сумму и лимит. Перед отправкой бот снова сверяет карточку, проверяет остановку и резервирует объявление и продавца в общем журнале.</p>
+    <p><strong>Если исход неизвестен, повтора нет.</strong> После перезапуска остаются только уведомления. Сборщику не нужны пароли, токены и сеансы браузера.</p>
+  </article>
+</div>
+</div>
+<section class="next" aria-labelledby="steps">
+  <h2 id="steps">Когда стоит вернуться к проекту</h2>
+  <p>Если повторные запросы задерживают проверки или нужна история цен, начать с одного семейства Apple. Для этого достаточно локальных модулей Node.js и SQLite.</p>
+  <ol>
+    <li><span class="step">01 · Замерить</span>Сравнить повторы карточек и время до уведомления. Проверить восстановление копии базы.</li>
+    <li><span class="step">02 · Сравнить</span>На тех же данных проверить отбор без отправок. Отдельно выяснить, не теряются ли редкие варианты в общей выдаче.</li>
+    <li><span class="step">03 · Переключить</span>Сохранить историю показов и контактов. Оставить один путь доставки уведомлений владельцу.</li>
+    <li><span class="step">04 · Проверить защиту</span>Испытать остановку, смену цены и сбой после резерва без реальных сообщений. Предложения включать отдельно.</li>
+  </ol>
+</section>
+<footer><span>Куфар / Личный бот · Проект решения</span><a href="architecture.md">Модель данных, проверки и откат ↗</a></footer>
+</main>
+</body>
+</html>
