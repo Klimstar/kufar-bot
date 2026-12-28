@@ -1,0 +1,41 @@
+/bin/bash -c '
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export LC_ALL=C
+app="/Applications/Kufar Apple Bot.app"
+echo "=== Kufar Mac Check 1.4.0 ==="
+if [ -x /usr/bin/sw_vers ]; then echo "macOS: $(/usr/bin/sw_vers -productVersion)"; fi
+echo "CPU: $(uname -m)"
+if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then echo "Apple Silicon: yes"; fi
+if [ -d "/Volumes/Kufar Apple Bot/Kufar Apple Bot.app" ]; then echo "DMG_MOUNTED"; fi
+if [ ! -d "$app" ] || [ -L "$app" ]; then echo "APP_NOT_FOUND in Applications"; exit 0; fi
+cd "$app/Contents" || exit 1
+hashfile() { /usr/bin/shasum -a 256 "$1" 2>/dev/null | cut -d " " -f 1; }
+case "$(hashfile MacOS/KufarAppleBot)" in
+  4c82f11825d5aacb440773019cba2618d3b90d2f9d80195b027f4aa05931db3c)
+    arch=arm64
+    dmg=d2d11d9eb7dbd906f70ae3c11625ee98dbaad297d07696552949f4a376b0bf7e
+    seal=149674ac292c48fbef3d74e4d92c51ff4054a93eb34db4183655ce570d8fb7a6 ;;
+  2052a41cd80fe16d68070aeedd009c971c21158223f32a1bb2e28d6a24f6c24d)
+    arch=x64
+    dmg=4948509872900e50c43561fc78ebe28878cce48b765941a173523b9be805198e
+    seal=7e2f3894fd4065c4e9f38df54821962bc847dc102fe54624cee6b194700f1372 ;;
+  *) echo "UNKNOWN_BUILD: launcher differs from v1.4.0 or is unreadable"; exit 0 ;;
+esac
+echo "Launcher: 1.4.0 $arch"
+if [ "$(hashfile _CodeSignature/CodeResources)" = "$seal" ]; then echo "Resource manifest: match"; else echo "Resource manifest: MISMATCH"; fi
+for f in MacOS/KufarAppleBot Helpers/node; do if [ ! -x "$f" ]; then echo "NOT_EXECUTABLE: $f"; fi; done
+if [ -x /usr/bin/codesign ]; then
+  /usr/bin/codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | tail -n 5
+  echo "codesign status: ${PIPESTATUS[0]}"
+  /usr/bin/codesign --verify --strict Helpers/node 2>&1 | tail -n 2
+  echo "node signature status: ${PIPESTATUS[0]}"
+  /usr/sbin/spctl --assess --type execute --verbose=4 "$app" 2>&1 | tail -n 4
+  echo "Gatekeeper status: ${PIPESTATUS[0]}"
+  /usr/bin/profiles status -type enrollment 2>/dev/null | grep -E "^(Enrolled via DEP|MDM enrollment): (Yes|No)" | cut -d "(" -f 1
+fi
+image="$HOME/Downloads/KufarAppleBot-1.4.0-macos-$arch.dmg"
+if [ -f "$image" ] && [ ! -L "$image" ]; then
+  if [ "$(hashfile "$image")" = "$dmg" ]; then echo "DMG: match"; else echo "DMG: different or unreadable"; fi
+else echo "DMG: not checked"; fi
+echo "=== END ==="
+'
