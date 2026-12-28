@@ -1,0 +1,51 @@
+Kufar Apple Bot · проверка установки на Mac с чипом Apple (M-серия)
+Для оригинальных архивов macos-arm64 версий 1.3.0 и 1.4.0, не для Source code.
+
+Если macOS пишет о повреждении или вредоносном ПО, не открывайте файл принудительно. Сделайте снимок предупреждения с именем файла. Не отключайте защиту и не снимайте карантин.
+
+1. Распакуйте весь ZIP на Mac стандартной «Утилитой архивирования». В распакованной папке должны быть Install.command, install.mjs, manifest.json и папка app. Не перемещайте отдельные файлы.
+2. В Finder нажмите правой кнопкой на эту папку → «Службы» → «Новый терминал по адресу папки». Если пункта нет, откройте «Терминал», напечатайте cd и пробел, перетащите папку в окно и нажмите Return.
+3. Скопируйте весь блок между линиями из трёх дефисов (без самих линий) в «Терминал». Нажмите Return. Проверка не запускает файлы из архива, ничего не устанавливает и не читает данные Telegram.
+
+---
+(
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  export PATH
+  if [ -x /usr/bin/sw_vers ]; then printf 'macOS: '; /usr/bin/sw_vers -productVersion; fi
+  printf 'CPU: '; uname -m
+  for f in Install.command install.mjs manifest.json app/instance.js app/node; do
+    if [ ! -f "$f" ] || [ -L "$f" ] || [ -L app ]; then echo "FOLDER: $f"; exit 0; fi
+  done
+  file -b app/node
+  digest() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
+  case "$(digest manifest.json)" in
+    a72e103082bdec56d05501f5ef8cb80df5f46f8ed78e77cd6069391bac00e560) echo 'Kufar 1.3.0 ARM64' ;;
+    936daeb5d9d4d1e3db5344d9780dbd8be14c1876881d031f4fe03bf2db377bda) echo 'Kufar 1.4.0 ARM64 (preview)' ;;
+    77b16ca83c50c5ae4c16729afe2505def21ca94d8a26d7c470ef392afb6bdc91) echo 'Kufar 1.4.0 ARM64' ;;
+    *) echo 'MISMATCH: manifest.json'; exit 0 ;;
+  esac
+  check() { if [ "$(digest "$1")" != "$2" ]; then echo "MISMATCH: $1"; exit 0; fi; }
+  check Install.command 4ffb282928847deb8d12e1ded11bc66d7cf25a515b6672d150ec834ac7e74f98
+  check install.mjs 29dc90b8afb24347db3c5e21e3d241b5fb15c4d26c2ff939abd372fc96c43958
+  check app/instance.js eb26c80bac0576166988ad6e65b24ffa2bae5e43cba7aaadc030a0c716233cdf
+  check app/node 83f766c7d54f39f0f8f99bf6ae4364c1db505399c2fb270155d3d975d2789c37
+  for f in Install.command app/node; do
+    if [ -x /usr/bin/xattr ] && /usr/bin/xattr -p com.apple.quarantine "$f" >/dev/null 2>&1; then echo "QUARANTINE: $f"; fi
+    if [ ! -x "$f" ]; then echo "PERMISSIONS: $f"; exit 0; fi
+  done
+  if [ -x /usr/bin/codesign ]; then
+    if /usr/bin/codesign --verify --strict app/node; then echo 'SIGNATURE_OK: node'; else echo 'SIGNATURE_ERROR: node'; exit 0; fi
+  fi
+  echo FILES_OK
+)
+---
+
+Что делать по результату:
+• FOLDER — выбрана не та папка или распакован не весь архив. Не открывайте файл из папки packaging в исходном коде.
+• MISMATCH — не запускайте. Другая версия, другой процессор или содержимое не совпадает. Уточните имя ZIP и скачайте нужную сборку заново из проверенного источника.
+• PERMISSIONS — нет права на запуск. Скачайте именно ZIP на локальный диск Mac и распакуйте в новую папку штатной «Утилитой архивирования». Не переносите уже распакованную папку с Windows или через мессенджер.
+• QUARANTINE — обычная отметка загрузки из интернета, не доказательство блокировки. Не удаляйте её.
+• SIGNATURE_ERROR — проверка подписи Node не прошла. Не запускайте.
+• FILES_OK — проверенные файлы совпадают, права есть. Это не проверка Gatekeeper и не подпись всего продукта. Если предупреждение macOS о повреждении, вредоносном ПО или безопасности остаётся, остановитесь. Если проблема только в открытии .command программой «Терминал» и нет системного предупреждения безопасности, в той же папке для доверенной сборки можно запустить штатный установщик без .command: ./app/node ./install.mjs
+
+Для диагностики пришлите название ZIP, снимок исходной ошибки и только строки результата проверки. Не присылайте логины, коды, токены или папку .local.

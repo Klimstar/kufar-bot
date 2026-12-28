@@ -1,4 +1,6 @@
 *.command text eol=lf
 *.cmd text eol=crlf
 *.zip binary
+*.dmg binary
+*.sha256 text eol=lf
 SHA256SUMS.txt text eol=lf
