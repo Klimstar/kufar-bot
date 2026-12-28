@@ -1,4 +1,5 @@
 import { getJSON } from './network.js';
+import { resolveLink, linkMatches } from './kufar-link.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { families, normalizeModel, matchesModel } from './apple.js';
@@ -32,12 +33,28 @@ export function amount(s) {
   return Math.round(Number(s.replace(',', '.')) * 100);
 }
 // Keep the legacy middle slot for the buyer's offer. Only от/до filter listings.
-export function searchSource({model, price, minimum, maximum, filters}) {
+export function searchSource({model, price, minimum, maximum, filters, link}) {
+  if (link) return 'kufar:'+JSON.stringify({link,price:price||''});
   const tail = [minimum && `от=${minimum}`, maximum && `до=${maximum}`, filters].filter(Boolean).join('; ');
   if (!price && !tail) return model;
   return [model, price || '-', tail].filter(Boolean).join(' | ');
 }
+export async function importSearch(url,load) {
+  return rule(searchSource({link:await resolveLink(url,load)}));
+}
 export function rule(source) {
+  if (source.startsWith('kufar:')) {
+    const {link,price}=JSON.parse(source.slice(6));
+    const {params:p}=link;
+    const [min,max]=p.prc ? p.prc.slice(2).split(',').map(Number) : [];
+    const f={продавец:p.cmp==='0'?'частник':p.cmp==='1'?'магазин':'все'};
+    if(min) f.от=min;
+    if(max && max<100000000000) f.до=max;
+    if(p.cnd) f.состояние=p.cnd==='1'?'бу':'новое';
+    if(p.dle) f.доставка=p.dle==='1'?'да':'нет';
+    const form={link,model:link.title,price,minimum:min?money(min):'',maximum:f.до?money(max):'',filters:link.summary};
+    return {source,link,form,query:link.title,family:link.family,cat:Number(p.cat),f,optional:[],offer:price?amount(price):null};
+  }
   const parts = source
     .trim()
     .split('|')
@@ -79,6 +96,8 @@ export function ad(raw) {
   return {
     id,
     unavailable: unavailable(raw),
+    attributes: Object.fromEntries((raw.ad_parameters||[]).map(x=>[x.p,[x.v].flat().map(v=>typeof v==='boolean'?String(Number(v)):String(v))])),
+    hasPhoto: !!raw.images?.length,
     title,
     url: `https://www.kufar.by/item/${id}`,
     seller: raw.account_id,
@@ -118,7 +137,11 @@ function basic(r, a) {
   )
     return false;
   const model = Object.entries(p).find(([key,value])=>key.endsWith('_model') && value)?.[1];
-  if (!matchesModel(r.query,title,model)) return false;
+  if (r.link) {
+    const devices=r.family ? [r.family] : r.link.allowed;
+    const query=normalizeModel(r.link.params.query);
+    if (!devices.some(device=>matchesModel(query.startsWith(device+' ')?query:device,title,model))) return false;
+  } else if (!matchesModel(r.query,title,model)) return false;
   if (f.город && !any(f.город,v=>[p.area,regionName(p.region)].includes(v))) return false;
   if (f.состояние && p.condition?.replace('б/у', 'бу') !== f.состояние) return false;
   if (f.доставка && (p.delivery_enabled === 'да' || p.delivery_pro === 'да') !== (f.доставка === 'да'))
@@ -153,6 +176,7 @@ function capacity(s) {
 }
 export function match(r, a) {
   if (!basic(r, a)) return false;
+  if (r.link && !linkMatches(r.link,a)) return false;
   const { f } = r,
     { p } = a,
     title = clean(a.title),
@@ -270,6 +294,7 @@ export async function detail(id, get = request) {
 }
 const regions = new Map(['брестская область','гомельская область','гродненская область','могилевская область','минская область','витебская область','минск'].map((name,i)=>[name,String(i+1)]));
 export function serverQuery(r){
+  if (r.link) return new URLSearchParams({...r.link.params,size:100,sort:'lst.d'});
   const {f}=r;
   const query=new URLSearchParams({query:r.query,cat:r.cat,size:100,sort:'lst.d'});
   if (f.от != null || f.до != null) query.set('prc', `r:${f.от ?? 0},${f.до ?? 100000000000}`);

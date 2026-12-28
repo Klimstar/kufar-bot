@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { Bot } from '../bot.js';
 import * as browser from '../browser.js';
 import { ad } from '../search.js';
@@ -40,6 +41,21 @@ test('занятый профиль при подтверждении: не вк
 });
 test('предупреждение отличает завершение входа от выхода из аккаунта',async()=>{
  const {bot,arm,log}=fixture(); await arm();assert.match(log.at(-2).t,/не выходите из аккаунта/i);assert.match(log.at(-2).t,/Chrome/);bot.db.close();
+});
+test('остановка бота закрывает Chrome повторного входа без уведомления о завершении входа',async t=>{
+ const cancel=new AbortController(),child=new EventEmitter();
+ let kills=0,closed=0;
+ child.kill=()=>{kills++;child.emit('exit',null)};
+ const {bot,arm,log}=fixture({profileBusy:()=>false,signal:cancel.signal,
+   send:async()=>{throw new browser.LoginRequired()},
+   relogin:options=>browser.manualLogin({server:'http://127.0.0.1:12345',close:async()=>closed++},'chrome',()=>child,options)});
+ t.after(()=>bot.db.close());
+ await arm();await bot.tick(true);await bot.dispatch();
+ assert.equal(child.listenerCount('exit'),1);
+ const before=log.length;
+ cancel.abort();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(kills,1);assert.equal(closed,1);assert.equal(bot.loginPending,false);
+ assert.equal(log.length,before);
 });
 test('если сессия истекла, одна попытка входа; не возобновлять отправку без подтверждения',async()=>{
  let launches=0,sends=0;

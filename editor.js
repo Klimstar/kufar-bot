@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { rule, searchSource, amount, validateTemplate, defaultTemplate } from './search.js';
+import { rule, searchSource, amount, validateTemplate, defaultTemplate, importSearch } from './search.js';
 import { card, sendSchedule, priceInfo } from './menu.js';
 
 export function migrateSettings(db) {
@@ -17,6 +17,7 @@ export function migrateSettings(db) {
       'ALTER TABLE rules ADD COLUMN interval_min INTEGER NOT NULL DEFAULT 5 CHECK(interval_min BETWEEN 1 AND 1440)',
     );
   const settings = {
+    name: "TEXT NOT NULL DEFAULT ''",
     message_template: "TEXT NOT NULL DEFAULT ''",
     max_sends: 'INTEGER NOT NULL DEFAULT 1 CHECK(max_sends BETWEEN 1 AND 50)',
     send_interval: 'INTEGER NOT NULL DEFAULT 0 CHECK(send_interval BETWEEN 0 AND 1440)',
@@ -31,6 +32,8 @@ const options = {
   max_sends: [1, 2, 3, 5, 10, 20, 50], send_interval: [0, 1, 5, 10, 15, 30, 60, 120],
 };
 const prompts = {
+  name: 'Введите короткое название для таблицы, например «Минск Mac» (до 40 символов). Условия поиска не изменятся.',
+  link: 'Вставьте новую ссылку на поиск Куфара. После сохранения подборка будет собрана заново.',
   model: 'Введите новую модель, например iPhone 15 Pro.',
   price: 'Введите сумму в BYN для {цена} или очистите поле. Она не ограничивает поиск.',
   minimum: 'Минимальная цена объявления в BYN, включительно. Можно оставить пустой.',
@@ -84,16 +87,19 @@ function show(d, reply, error = '') {
   d.key = randomBytes(10).toString('base64url');
   const button = (label, action) => [label, `/draft ${d.key} ${action}`];
   const heading = `✏️ Поиск №${d.id} · Черновик\n${d.model}\n${priceInfo(d, d.message_template)}\n${d.filters || 'Без дополнительных фильтров'}\n\nДо ${d.max_results} за прогон · интервал ${d.interval_min} мин`;
-  const text = `${error ? error+'\n\n' : ''}${heading}\n${sendSchedule(d)}\n\nТекст продавцу:\n${d.message_template || defaultTemplate}`;
+  const text = `${error ? error+'\n\n' : ''}${heading}\n${sendSchedule(d)}\nНазвание: ${d.name || 'автоматически'}\n\nТекст продавцу:\n${d.message_template || defaultTemplate}`;
   if (!d.field)
     return reply(
       `${text}\n\nВыберите, что изменить. Настройки применятся после сохранения.${d.armed ? ' Сейчас действует прежнее правило. При сохранении автоотправка отключится.' : ''}`,
       [
-        button('📱 Модель', 'model'),
+        button('🏷 Название', 'name'),
+        ...(d.link ? [button('🔗 Заменить ссылку', 'link')] : [button('📱 Модель', 'model')]),
         button('💰 Цена предложения', 'price'),
-        button(`Мин. цена объявления: ${d.minimum || '—'}`, 'minimum'),
-        button(`Макс. цена объявления: ${d.maximum || '—'}`, 'maximum'),
-        button('🎛 Фильтры', 'filters'),
+        ...(d.link ? [] : [
+          button(`Мин. цена объявления: ${d.minimum || '—'}`, 'minimum'),
+          button(`Макс. цена объявления: ${d.maximum || '—'}`, 'maximum'),
+          button('🎛 Фильтры', 'filters'),
+        ]),
         button('💬 Текст продавцу', 'message_template'),
         button(`📋 За прогон: ${d.max_results}`, 'max_results'),
         button(`⏱ Интервал: ${d.interval_min} мин`, 'interval_min'),
@@ -105,6 +111,7 @@ function show(d, reply, error = '') {
       true,
     );
   const keys = [];
+  if (d.field === 'name') keys.push(button('Вернуть автоматическое название', 'clear'));
   if (options[d.field])
     for (const value of options[d.field])
       keys.push(button(value === 0 ? 'Как интервал поиска' : String(value) + (d.field.includes('interval') ? ' мин' : ''), `pick ${value}`));
@@ -122,12 +129,12 @@ function commit(bot, row, d) {
   try {
     const result = bot
       .sql(
-        `UPDATE rules SET source=?,max_results=?,interval_min=?,message_template=?,max_sends=?,send_interval=?,remaining=0,revision=revision+1,due=0 WHERE id=? AND revision=?`,
+        `UPDATE rules SET name=?,source=?,max_results=?,interval_min=?,message_template=?,max_sends=?,send_interval=?,remaining=0,revision=revision+1,due=0 WHERE id=? AND revision=?`,
       )
-      .run(updated, d.max_results, d.interval_min, d.message_template, d.max_sends, d.send_interval, d.id, d.revision);
+      .run(d.name, updated, d.max_results, d.interval_min, d.message_template, d.max_sends, d.send_interval, d.id, d.revision);
     if (!result.changes) throw Error('Поиск уже изменён. Откройте карточку заново.');
     // Старые отказы не относятся к новым условиям. Отправки и показанные объявления остаются.
-    const criteria = r => [r.query, r.f, new Set(r.optional)];
+    const criteria = r => [r.query, r.f, new Set(r.optional), r.link?.params];
     if (!isDeepStrictEqual(criteria(before), criteria(after))) {
       bot.sql('DELETE FROM visits WHERE rule=?').run(-row.id);
       bot.sql('DELETE FROM listings WHERE rule=?').run(row.id);
@@ -140,7 +147,8 @@ function commit(bot, row, d) {
   bot.pending.delete(row.id);
   bot.draft = null;
 }
-export function editSearch(bot, cmd, args, text, cb, reply) {
+export const validName = name => [...name].length<=40 && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(name);
+export async function editSearch(bot, cmd, args, text, cb, reply) {
   const stale = () => reply('Черновик устарел. Откройте поиск заново.', [['📋 Мои поиски', '/list']]);
   if (cmd === '/edit') {
     const id = Number(args[0]);
@@ -149,6 +157,7 @@ export function editSearch(bot, cmd, args, text, cb, reply) {
     bot.pending.delete(id);
     bot.draft = {
       id,
+      name: row.name,
       revision: row.revision,
       ...rule(row.source).form,
       max_results: row.max_results,
@@ -179,6 +188,7 @@ export function editSearch(bot, cmd, args, text, cb, reply) {
     return show(d, reply);
   }
   if (!d.field && Object.hasOwn(prompts, action)) {
+    if (d.link ? ['model','filters','minimum','maximum'].includes(action) : action==='link') return stale();
     d.field = action;
     return show(d, reply);
   }
@@ -193,10 +203,19 @@ export function editSearch(bot, cmd, args, text, cb, reply) {
   }
   if (!d.field) return show(d, reply, 'Выберите поле с помощью кнопки.');
   let value = text;
-  if (action === 'clear' && ['filters','message_template',...prices].includes(d.field)) value = '';
+  if (action === 'clear' && ['name','filters','message_template',...prices].includes(d.field)) value = '';
   else if (action === 'pick' && options[d.field]?.includes(Number(args[2]))) value = args[2];
   else if (action !== 'input' || cb) return stale();
-  if (options[d.field]) {
+  if (d.field==='link') {
+    try {
+      const {form}=await importSearch(value);
+      if (bot.draft!==d || bot.row(d.id)?.revision!==d.revision) return stale();
+      Object.assign(d,form,{price:d.price,field:null});
+      return show(d,reply);
+    } catch (e) { return show(d,reply,e.message); }
+  } else if (d.field==='name') {
+    if (!validName(value)) return show(d,reply,'Нужно название в одну строку до 40 символов.');
+  } else if (options[d.field]) {
     if (
       !/^\d+$/.test(value) ||
       Number(value) < (d.field === 'send_interval' ? 0 : 1) ||
@@ -211,7 +230,7 @@ export function editSearch(bot, cmd, args, text, cb, reply) {
       return show(d, reply, e.message);
     }
   } else {
-    if (value.includes('|')) return show(d, reply, 'Введите только одно поле без символа |.');
+    if (value.includes('|') || value.startsWith('kufar:')) return show(d, reply, 'Введите только одно поле без символа |.');
     if ((d.field === 'filters' || prices.includes(d.field)) && value === '-') value = '';
     try {
       if (prices.includes(d.field) && value) amount(value);

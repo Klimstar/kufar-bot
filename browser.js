@@ -78,8 +78,10 @@ async function cookies(page) {
   await decline.click({ timeout: 2200 }).catch(() => {});
 }
 // Human login only. No browser control connection, credentials or CAPTCHA handling.
-export async function manualLogin(link, executable, launch = spawn, { browse = false } = {}) {
+export async function manualLogin(link, executable, launch = spawn, { browse = false, signal } = {}) {
+  let stop;
   try {
+    signal?.throwIfAborted();
     const child = launch(
       executable,
       [
@@ -97,10 +99,13 @@ export async function manualLogin(link, executable, launch = spawn, { browse = f
     if (browse) console.log('Куфар · отдельный профиль просмотра. Окно можно оставить открытым. Вход здесь не меняет сессию бота.');
     else console.log('В отдельном Chrome нажмите «Войти». ' + loginWarning +
       (process.platform === 'darwin' ? ' На Mac завершите отдельный Chrome через ⌘Q.' : ''));
+    stop=()=>child.kill();
+    signal?.addEventListener('abort',stop,{once:true});
     const [code] = await once(child, 'exit');
-    if (code !== 0)
+    if (code !== 0 && !signal?.aborted)
       throw Error('Chrome завершился с ошибкой. Закройте окно входа и повторите вход.');
   } finally {
+    if (stop) signal?.removeEventListener('abort',stop);
     await link.close();
   }
 }
@@ -114,11 +119,11 @@ export function findChrome(platform = process.platform, env = process.env, home 
     .filter(Boolean).map(base => win32.join(base, 'Google/Chrome/Application/chrome.exe'))
     .find(file => exists(file));
 }
-export async function login({ browse = false } = {}) {
+export async function login({ browse = false, signal } = {}) {
   const chrome = findChrome();
   if (!chrome) throw Error('Не найден Google Chrome.');
   mkdirSync('.local', { recursive: true });
-  return manualLogin(await route(), chrome, spawn, { browse });
+  return manualLogin(await route(), chrome, spawn, { browse, signal });
 }
 function onItem(page, item) {
   const u = new URL(page.url());

@@ -49,7 +49,7 @@ test('доступ в приватном чате; по умолчанию то�
   await bot.tick(true);
   assert.equal(out.length, 0);
   assert.equal(log.filter((t) => t.includes(item.url)).length, 1);
-  await say('/list');
+  await say('/view 1');
   assert.match(log.at(-1), /iPhone 15 Pro/);
 });
 test('кнопка на одну отправку не подтверждает новый лимит в три отправки', async () => {
@@ -97,6 +97,7 @@ test('повторное нажатие не восстанавливает ли
   await click(next);
   assert.equal(bot.row(1).remaining, 1);
   await say('/list');
+  await click('/view 1');
   await click(button('Выключить авто'));
   assert.equal(bot.row(1).remaining, 0);
 });

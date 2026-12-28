@@ -46,6 +46,7 @@ test('старые правила получают 3 и 5 без потери id
   assert.equal(bot.row(5).max_results, 3);
   assert.equal(bot.row(5).interval_min, 5);
   await say('/list');
+  await tap(/MacBook Air/);
   await tap(/Редактировать/);
   await tap(/За прогон/);
   await tap(/^20$/);
@@ -70,6 +71,7 @@ test('модель, предложение и фильтры: черновик, 
     `INSERT INTO visits VALUES(1,'ok',123),(-1,'bad',123); INSERT INTO offers VALUES('42','z',1,5,'отправлено');`,
   );
   await say('/list');
+  await tap(/iPhone/);
   await tap(/Редактировать/);
   await tap(/Модель/);
   await say('iPhone 16 Pro');

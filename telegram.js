@@ -27,7 +27,7 @@ export function freshUpdate(u, started, now = Math.floor(Date.now() / 1000)) {
   if (['/stop', '/off', '/pause', '/cancel'].includes(command)) return true;
   if (
     cb &&
-    ['/menu', '/list', '/view', '/results', '/help', '/history', '/limits', '/new', '/models', '/edit', '/draft', '/daily', '/notifications'].includes(
+    ['/menu', '/list', '/view', '/results', '/help', '/history', '/limits', '/new', '/link', '/linksave', '/defaults', '/def', '/models', '/edit', '/draft', '/daily', '/notifications'].includes(
       command,
     )
   )
@@ -76,7 +76,12 @@ export async function publishMenu(api, chat_id) {
 }
 export function buttons(items) {
   if (items.keyboard) return items;
-  return { inline_keyboard: items.map(([text, callback_data]) => [{ text, callback_data }]) };
+  const inline_keyboard = [];
+  for (const [text, callback_data, layout] of items) {
+    if (layout !== 'sameRow' || !inline_keyboard.length) inline_keyboard.push([]);
+    inline_keyboard.at(-1).push({ text, callback_data });
+  }
+  return { inline_keyboard };
 }
 export function local() {
   if (process.env.BOT_TOKEN) return config(process.env);
@@ -103,15 +108,17 @@ export async function setup() {
   } finally {
     rl.close();
   }
+  return pair(token, (link,username,key)=>console.log(
+    `В течение 10 минут откройте ссылку и нажмите СТАРТ. Никому её не передавайте.\n${link}\nИли отправьте в личный чат @${username}: /start ${key}`,
+  ));
+}
+export async function pair(token, showLink, api = telegram(token)) {
   config({ BOT_TOKEN: token, OWNER_ID: 1 });
-  const api = telegram(token),
-    me = await api('getMe');
+  const me = await api('getMe');
   if ((await api('getWebhookInfo')).url)
     throw Error('Бот уже подключён к другому сервису. Нужен отдельный бот.');
   const key = randomBytes(16).toString('hex');
-  console.log(
-    `В течение 10 минут откройте ссылку и нажмите СТАРТ. Никому её не передавайте.\nhttps://t.me/${me.username}?start=${key}\nИли отправьте в личный чат @${me.username}: /start ${key}`,
-  );
+  showLink(`https://t.me/${me.username}?start=${key}`,me.username,key);
   const end = Date.now() + 600000;
   let offset = 0;
   while (Date.now() < end) {
@@ -150,7 +157,7 @@ export function notifier(api, chat_id) {
     return api('sendMessage', body);
   };
 }
-export async function run({ BOT_TOKEN, OWNER_ID }) {
+export async function run({ BOT_TOKEN, OWNER_ID }, report = () => {}, signal) {
   const api = telegram(BOT_TOKEN);
   const me = await api('getMe');
   if ((await api('getWebhookInfo')).url) throw Error('У бота настроен webhook. Нужен отдельный бот.');
@@ -159,9 +166,11 @@ export async function run({ BOT_TOKEN, OWNER_ID }) {
   let lastPoll = 0,
     stopped = false;
   const notify = notifier(api, OWNER_ID);
+  const shutdown = new AbortController();
   const bot = new Bot({
     file: '.local/state.sqlite',
     owner: OWNER_ID,
+    signal: signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal,
     notify,
     healthy: () => !stopped && Date.now() - lastPoll < 30000,
   });
@@ -172,12 +181,14 @@ export async function run({ BOT_TOKEN, OWNER_ID }) {
   if (!bot.muted()) await bot.home();
   const timer = setInterval(() => bot.tick().catch((e) => console.error(safeError(e))), 1500);
   const sender = setInterval(() => bot.dispatch().catch((e) => console.error(safeError(e))), 5000);
-  process.once('SIGINT', () => {
+  const stop = () => {
     stopped = true;
+    shutdown.abort();
     clearInterval(timer);
     clearInterval(sender);
     console.log('Останавливаю…');
-  });
+  };
+  process.once('SIGINT', stop);
   while (!stopped) {
     try {
       const updates = await api('getUpdates', {
@@ -198,13 +209,14 @@ export async function run({ BOT_TOKEN, OWNER_ID }) {
         }
         await bot.receive(u);
       }
+      if (!lastPoll) report('online',me.username);
       lastPoll = Date.now();
     } catch (e) {
+      report('offline');
       lastPoll = 0;
       console.error(safeError(e));
       if (/401|409/.test(e.message)) {
-        clearInterval(timer);
-        clearInterval(sender);
+        stop();
         throw Error('Проверьте токен и убедитесь, что не запущена вторая копия бота.');
       }
       await delay(5000);

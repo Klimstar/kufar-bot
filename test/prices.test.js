@@ -59,7 +59,7 @@ test('новый поиск: пропуск трёх цен, без ложног
   const {bot,say,tap,last,log,sent}=fixture(t);
   await say('/new','iPhone 15');await tap(/Без предложения/);await tap(/Без фильтров/);
   assert.equal(rule(bot.row(1).source).offer,null);
-  await say('/list');assert.match(last().text,/без ограничений/i);
+  await say('/view 1');assert.match(last().text,/без ограничений/i);
   await bot.tick();assert.match(last().text,/1050 BYN/);
   await say('/auto 1');assert.match(last().text,/цену предложения/i);assert.equal(bot.pending.size,0);
   assert.ok(log.every(m=>!/(?:null|undefined|NaN|\b0) BYN/.test(m.text)));

@@ -23,6 +23,7 @@ export const commands = [
   ['new', 'Создать поиск'],
   ['models', 'Справочник моделей Apple'],
   ['list', 'Мои поиски и автоотправка'],
+  ['defaults', 'Настройки новых поисков'],
   ['scan', 'Проверить активные поиски'],
   ['history', 'История предложений'],
   ['notifications', 'Уведомления по всем поискам'],
@@ -44,10 +45,44 @@ export function priceInfo(form, template) {
   const note = !usesPrice(template) ? ' (не используется в тексте)' : !form.price ? ' (нужна для {цена})' : '';
   return `Цена объявления: ${listingRange(form)}\nЦена предложения: ${offer}${note}`;
 }
+function shortLabel(text, limit = 16) {
+  const chars = Array.from(text.replace(/\s+/g, ' '));
+  return chars.length > limit ? chars.slice(0, limit - 1).join('').trimEnd() + '…' : chars.join('');
+}
+function tableTitle({ name, source }) {
+  if (name?.trim()) return shortLabel(name.trim());
+  const { form, f } = rule(source);
+  const place=f.город || form.link?.location;
+  if (!place) return shortLabel(form.model);
+  const [first, ...others] = [place].flat();
+  const city = first[0].toUpperCase() + first.slice(1);
+  const area = shortLabel(city, 7) + (others.length ? `+${others.length}` : '');
+  return shortLabel(`${area} ${form.model}`);
+}
+export function searchTable(rows, muted = false) {
+  const keys = [];
+  for (const row of rows) {
+    const { id, revision, active } = row;
+    keys.push(
+      [tableTitle(row), `/view ${id}`],
+      [active ? '✅' : '⏸', `/${active ? 'pause' : 'resume'} ${id} table ${revision}`, 'sameRow'],
+      ['🗑', `/delete ${id} table`, 'sameRow'],
+      ['⚙️', `/edit ${id}`, 'sameRow'],
+    );
+  }
+  keys.push(['🔎 Новый поиск', '/new'], ['⚙️ Настройки новых поисков', '/defaults'], ['🏠 Главное меню', '/menu']);
+  const text = rows.length
+    ? `📋 Мои поиски · ${rows.length}\nНажмите на название, чтобы открыть карточку, или на статус, чтобы переключить его.\n✅ Активен · ⏸ На паузе\n🗑 Удалить · ⚙️ Настройки`
+    : '📋 Мои поиски\nПоисков пока нет. Нажмите «Новый поиск», чтобы начать.';
+  return [muted ? `${text}\n🔕 Уведомления отключены для всех.` : text, keys];
+}
+function searchTitle({ id, name }, model) {
+  return [`№${id}`, name?.trim(), model].filter(Boolean).join(' · ');
+}
 export function summary(row) {
   const r = rule(row.source);
   const mode = !row.active ? '⏸' : row.remaining ? '✉️' : row.notifications ? '🔔' : '🔕';
-  return `${mode} №${row.id} · ${r.form.model.slice(0, 30)} · ${listingRange(r.form)}`;
+  return `${mode} ${searchTitle(row, r.form.model)} · ${listingRange(r.form)}`;
 }
 export function card(row, only = false) {
   const { id, active, remaining, source } = row;
@@ -58,7 +93,7 @@ export function card(row, only = false) {
       ? `✉️ Автоотправка · осталось ${remaining}`
       : 'Автоотправка выключена';
   const alerts = !row.notifications ? '🔕 Уведомления выключены' : row.globallyMuted ? '🔕 Уведомления отключены для всех' : '🔔 Уведомления включены';
-  const text = `№${id} · ${form.model}\n${priceInfo(form, row.message_template)}\n${form.filters || 'Без дополнительных фильтров'}\n\nПоиск: до ${row.max_results} за прогон · интервал ${row.interval_min} мин\n${sendSchedule(row)}\n${state}\n${alerts}\n\nТекст продавцу:\n${row.message_template || defaultTemplate}`;
+  const text = `${searchTitle(row, form.model)}\n${priceInfo(form, row.message_template)}\n${form.filters || 'Без дополнительных фильтров'}\n\nПоиск: до ${row.max_results} за прогон · интервал ${row.interval_min} мин\n${sendSchedule(row)}\n${state}\n${alerts}\n\nТекст продавцу:\n${row.message_template || defaultTemplate}`;
   const keys = [['📋 Найденные объявления · статусы', `/results ${id} 0`],['✏️ Редактировать', `/edit ${id}`]];
   if (active)
     keys.push(remaining ? ['Выключить авто', `/off ${id}`] : ['Автоотправка', `/limits ${id}`]);
@@ -70,5 +105,5 @@ export function card(row, only = false) {
   ]);
   if (!only) keys.push(['‹ Мои поиски', '/list']);
   keys.push(['🏠 Главное меню', '/menu']);
-  return [text, keys];
+  return [form.link ? `${text}\n\n🔗 Поиск на Куфаре:\n${form.link.url}` : text, keys];
 }

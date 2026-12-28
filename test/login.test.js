@@ -54,6 +54,12 @@ test('обычный Chrome для ручного входа: выделенны
   await session;
   assert.equal(closed, true);
 });
+test('закрытие окна управления завершает только порождённый им отдельный Chrome', async () => {
+  const controller=new AbortController(), child=new EventEmitter();let closed=0,stopped=0;
+  child.kill=()=>{stopped++;child.emit('exit',null)};
+  const session=browser.manualLogin({server:'http://127.0.0.1:12345',close:async()=>closed++},'chrome',()=>child,{signal:controller.signal});
+  controller.abort();assert.equal(stopped,1);await session;assert.equal(closed,1);
+});
 test('просмотр через Wi-Fi не занимает профиль входа или отправки бота', async () => {
   const child = new EventEmitter();
   const args = [];

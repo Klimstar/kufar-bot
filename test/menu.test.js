@@ -22,7 +22,7 @@ test('главное меню: настоящая постоянная клав�
   const kb = tg.buttons(last().keys);
   assert.equal(kb.is_persistent, true);
   assert.equal(kb.resize_keyboard, true);
-  assert.equal(kb.keyboard.length, 4);
+  assert.deepEqual(kb.keyboard.map((line) => line.length), [2, 2, 2, 2]);
   for (const [label, re] of [
     ['🔎 Новый поиск', /ищем/],
     ['📋 Мои поиски', /пока нет/],
@@ -49,7 +49,7 @@ test('регистрация меню команд в личном чате вл
   assert.deepEqual(cmd.scope, { type: 'chat', chat_id: 7 });
   assert.deepEqual(
     cmd.commands.map((c) => c.command),
-    ['menu', 'new', 'models', 'list', 'scan', 'history', 'notifications', 'daily', 'help', 'cancel', 'stop'],
+    ['menu', 'new', 'models', 'list', 'defaults', 'scan', 'history', 'notifications', 'daily', 'help', 'cancel', 'stop'],
   );
   assert.ok(
     calls.some(
@@ -122,6 +122,7 @@ test('навигация не истекает вместе с подтверж�
   const u = (data) => ({ callback_query: { data, message: { date: 10 } } });
   assert.ok(tg.freshUpdate(u('/view 1'), 1000, 2000));
   assert.ok(tg.freshUpdate(u('/list'), 1000, 2000));
+  assert.ok(tg.freshUpdate(u('/defaults'), 1000, 2000));
   assert.ok(!tg.freshUpdate(u('/confirm 1'), 1000, 2000));
 });
 test('переключение карточек обновляет сообщение, а не засоряет чат', async () => {
