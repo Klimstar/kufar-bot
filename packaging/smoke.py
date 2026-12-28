@@ -6,8 +6,8 @@ from test_release import DIST, VERSION
 win = sys.platform == 'win32'
 arch = 'arm64' if platform.machine().lower() in ('aarch64','arm64') else 'x64'
 name = f'KufarAppleBot-{VERSION}-{"windows" if win else "macos"}-{arch}.zip'
-with tempfile.TemporaryDirectory(prefix='Kufar проверка ') as folder:
-    work=Path(folder)
+with tempfile.TemporaryDirectory(prefix='Kufar проверка 测试 ') as folder:
+    work=Path(folder).resolve()
     files=work/'package'
     home=work/'account space'
     root=home/'KufarAppleBot'
@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix='Kufar проверка ') as folder:
     launcher=home/'Desktop'/('Kufar Apple Bot.lnk' if win else 'Kufar Apple Bot.command')
     assert launcher.is_file()
     if win:
-        script=r"$p=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:KUFAR_TEST_ROOT 'Desktop\Kufar Apple Bot.lnk')); if($p.TargetPath -ne (Join-Path $env:KUFAR_TEST_ROOT 'KufarAppleBot\app\Start.cmd')){exit 3}; & $p.TargetPath diagnose; exit $LASTEXITCODE"
+        script=r"$p=(New-Object -ComObject Shell.Application).NameSpace((Join-Path $env:KUFAR_TEST_ROOT 'Desktop')).ParseName('Kufar Apple Bot.lnk').GetLink; if($p.Path -ne (Join-Path $env:KUFAR_TEST_ROOT 'KufarAppleBot\app\Start.cmd')){exit 3}; & $p.Path diagnose; exit $LASTEXITCODE"
         start=['powershell.exe','-NoProfile','-Command',script]
     else: start=[str(launcher),'diagnose']
     assert b'KufarAppleBot OK' in run(start,work)

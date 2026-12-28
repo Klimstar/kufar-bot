@@ -49,7 +49,7 @@ jobs:
         include:
           - {runner: windows-2025, target: windows-x64}
           - {runner: windows-11-arm, target: windows-arm64}
-          - {runner: macos-26, target: macos-arm64}
+          - {runner: macos-15, target: macos-arm64}
           - {runner: macos-26-intel, target: macos-x64}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25

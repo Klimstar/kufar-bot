@@ -24,16 +24,29 @@ function shortcut() {
       $ErrorActionPreference='Stop'
       $desk = [Environment]::GetFolderPath('DesktopDirectory')
       if ($env:KUFAR_TEST_DESK) { $desk=$env:KUFAR_TEST_DESK }
-      $path=Join-Path $desk 'Kufar Apple Bot.lnk'
-      $shell=New-Object -ComObject WScript.Shell
-      $link=$shell.CreateShortcut($path)
-      if ((Test-Path -LiteralPath $path) -and $link.TargetPath -ne $env:KUFAR_START) { throw 'Shortcut name already in use' }
-      $link.TargetPath=$env:KUFAR_START
-      $link.WorkingDirectory=$env:KUFAR_HOME
-      $link.Arguments=''
-      $link.Description='Kufar Apple Bot'
-      $link.Save()
-      if ($shell.CreateShortcut($path).TargetPath -ne $env:KUFAR_START) { throw 'Shortcut verification failed' }`;
+      # WScript.Shell converts paths through the current ANSI code page.
+      $folder=(New-Object -ComObject Shell.Application).NameSpace($desk)
+      $name='Kufar Apple Bot.lnk'
+      $path=Join-Path $desk $name
+      if (Test-Path -LiteralPath $path) {
+        if ($folder.ParseName($name).GetLink.Path -ne $env:KUFAR_START) { throw 'Shortcut name already in use' }
+        exit 0
+      }
+      $tmpName=[guid]::NewGuid().ToString()+'.lnk'
+      $tmp=Join-Path $desk $tmpName
+      [IO.File]::Open($tmp, 'CreateNew').Dispose()
+      try {
+        $link=$folder.ParseName($tmpName).GetLink
+        $link.Path=$env:KUFAR_START
+        $link.WorkingDirectory=$env:KUFAR_HOME
+        $link.Arguments=''
+        $link.Description='Kufar Apple Bot'
+        $link.Save($tmp)
+        if ($folder.ParseName($tmpName).GetLink.Path -ne $env:KUFAR_START) { throw 'Shortcut verification failed' }
+        [IO.File]::Move($tmp,$path)
+      } finally {
+        if (Test-Path -LiteralPath $tmp) { [IO.File]::Delete($tmp) }
+      }`;
     const ps = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command', script], {
       env: { ...process.env, KUFAR_START: start, KUFAR_HOME: root, KUFAR_TEST_DESK: sandbox ? desktop : '' },

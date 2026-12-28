@@ -45,6 +45,7 @@ func hide(item id, hidden bool)           { send(item, "setHidden:", hidden) }
 func color(name string) id                { return send(class("NSColor"), name+"Color") }
 
 var version = "dev"
+var offlineCheck = len(os.Args) == 2 && os.Args[1] == "--offline-check"
 var app, window, root, delegate id
 var state, detail, primary, telegram, login, browse, token, caption, foot id
 var ctrl *controller
@@ -192,6 +193,9 @@ func welcome() {
 	}
 }
 func handle(e notice) {
+	if offlineCheck && e.mode == "status" {
+		println("offline check: status", e.event, "failed:", e.value != "")
+	}
 	if e.event != "exit" && (quitting || e.stopping) {
 		return
 	}
@@ -242,7 +246,7 @@ func handle(e notice) {
 		} else if !configured {
 			refresh()
 			send(window, "makeFirstResponder:", token)
-			if len(os.Args) == 2 && os.Args[1] == "--offline-check" {
+			if offlineCheck {
 				if objc.Send[bool](window, sel("isVisible")) && objc.Send[bool](token, sel("isEnabled")) && !objc.Send[bool](token, sel("isHidden")) {
 					os.Stdout.WriteString("APPKIT_OK\n")
 				}
@@ -299,6 +303,9 @@ func menu() {
 }
 func main() {
 	syscall.Umask(0077)
+	if offlineCheck {
+		println("offline check: starting AppKit")
+	}
 	if _, err := purego.Dlopen("/System/Library/Frameworks/Cocoa.framework/Cocoa", purego.RTLD_GLOBAL|purego.RTLD_LAZY); err != nil {
 		panic(err)
 	}
@@ -362,5 +369,8 @@ func main() {
 	send(window, "center")
 	send(window, "makeKeyAndOrderFront:", id(0))
 	send(app, "activateIgnoringOtherApps:", true)
+	if offlineCheck {
+		println("offline check: entering event loop, status worker started:", ctrl.tasks["status"] != nil)
+	}
 	send(app, "run")
 }

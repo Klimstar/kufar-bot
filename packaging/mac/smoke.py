@@ -28,10 +28,30 @@ def smoke(path):
         run('codesign','--verify','--strict',contents/'Helpers/node')
         exe=contents/'MacOS/KufarAppleBot'
         assert os.access(exe,os.X_OK) and os.access(contents/'Helpers/node',os.X_OK)
-        env={'HOME':str(home),'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','TMPDIR':folder}
-        output=run(exe,'--offline-check',cwd=home,env=env)
-        assert b'APPKIT_OK' in output, output
-        data=home/'Library/Application Support/KufarAppleBot'
+        # Keep the app outside its fake HOME and use the physical path on macOS (/var -> /private/var).
+        profile=(home/'account').resolve()
+        profile.mkdir()
+        env={'HOME':str(profile),'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','TMPDIR':str(home.resolve())+'/'}
+        helper=run(contents/'Helpers/node',contents/'Resources/bot/mac-worker.js','status',cwd=profile,env=env,stdin=subprocess.DEVNULL)
+        assert b'"event":"unpaired"' in helper, 'Bundled worker did not report first run'
+        print('OK: isolated Node status; starting AppKit',flush=True)
+        with subprocess.Popen([exe,'--offline-check'],cwd=profile,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE) as child:
+            try:
+                output=child.communicate(timeout=60)[0]
+            except subprocess.TimeoutExpired:
+                try:
+                    # Restrict diagnostics to the launcher's main thread, never the system log.
+                    sample=home/'launcher.sample'
+                    subprocess.run(['/usr/bin/sample',str(child.pid),'1','-file',sample],timeout=10,check=False)
+                    if sample.exists():
+                        trace=sample.read_text(errors='replace').partition('Call graph:')[2]
+                        print(trace[:3500],flush=True)
+                finally:
+                    child.kill()
+                    child.communicate()
+                raise
+        assert child.returncode==0 and b'APPKIT_OK' in output, (child.returncode,output)
+        data=profile/'Library/Application Support/KufarAppleBot'
         assert data.is_dir() and not (data/'.local/telegram.json').exists()
         print('OK: image, Applications link, signatures, AppKit window and isolated first-run helper')
 
