@@ -13,7 +13,7 @@ PINS = {
     'darwin-arm64.tar.xz':'b44dda7ea8b483f634fc68905757ce3f75f20a52467d748a12dfc364eb605960',
     'darwin-x64.tar.xz':'9f749d88dc6e897408052afabe47634f9543b3f79a1e019324cbc8adba4c4862',
 }
-FILES = 'apple.js bot.js browser.js editor.js filters.js instance.js listings.js main.js menu.js network.js search.js telegram.js package.json'.split()
+FILES = 'apple.js bot.js browser.js defaults.js editor.js filters.js instance.js kufar-link.js link-wizard.js listings.js main.js menu.js network.js search.js telegram.js package.json'.split()
 CACHE = Path(tempfile.gettempdir())/'kufar-build-cache'
 
 
