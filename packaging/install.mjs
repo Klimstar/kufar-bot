@@ -62,6 +62,18 @@ function shortcut() {
   }
 }
 
+// Windows can briefly retain handles after the staged runtime exits. Keep the
+// installer lock during retries, including when restoring the previous copy.
+function moveDirectory(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try { return renameSync(from, to); }
+    catch (err) {
+      if (!win || attempt >= 8 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code) || existsSync(to)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * (attempt + 1));
+    }
+  }
+}
+
 function install() {
   if (!['darwin', 'win32'].includes(process.platform)) throw Error('Требуется Windows или macOS.');
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -73,7 +85,7 @@ function install() {
       if (existsSync(dir) && (lstatSync(dir).isSymbolicLink() || !existsSync(join(dir, '.kufar-app'))))
         throw Error('В папке установки есть посторонние файлы. Установка прервана.');
     }
-    if (!existsSync(app) && existsSync(previous)) renameSync(previous, app);
+    if (!existsSync(app) && existsSync(previous)) moveDirectory(previous, app);
     stage = mkdtempSync(join(root, '.install-'));
     const manifest = JSON.parse(readFileSync(join(src, 'manifest.json'), 'utf8'));
     for (const [key, hash] of Object.entries(manifest)) {
@@ -87,15 +99,15 @@ function install() {
     }
     if (!existsSync(join(stage, '.kufar-app'))) throw Error('Неполный пакет');
     execFileSync(join(stage, win ? 'node.exe' : 'node'), ['main.js', 'diagnose'], { cwd:stage, stdio:'inherit' });
-    if (existsSync(previous)) rmSync(previous, {recursive:true});
-    if (existsSync(app)) renameSync(app,previous);
-    try { renameSync(stage, app); }
+    if (existsSync(previous)) rmSync(previous, {recursive:true, maxRetries:5});
+    if (existsSync(app)) moveDirectory(app,previous);
+    try { moveDirectory(stage, app); }
     catch (err) {
-      if (existsSync(previous)) renameSync(previous,app);
+      if (existsSync(previous)) moveDirectory(previous,app);
       throw err;
     }
     stage = null;
-    if (existsSync(previous)) rmSync(previous, {recursive:true});
+    if (existsSync(previous)) rmSync(previous, {recursive:true, maxRetries:5});
     console.log('Установлено:', app);
     try { shortcut(); console.log('На рабочем столе: Kufar Apple Bot'); }
     catch (e) {
@@ -104,7 +116,7 @@ function install() {
     }
   } finally {
     guard.close();
-    if (stage) rmSync(stage, { recursive:true, force:true });
+    if (stage) rmSync(stage, { recursive:true, force:true, maxRetries:5 });
   }
 }
 

@@ -329,7 +329,14 @@ func main() {
 	root = send(window, "contentView")
 	image := view("NSImageView", 22, 340, 66, 66)
 	send(image, "setImageScaling:", 3)
-	send(image, "setImage:", send(app, "applicationIconImage"))
+	// Avoid synchronously waiting on IconServices before AppKit's event loop starts.
+	bundle := send(class("NSBundle"), "mainBundle")
+	iconPath := send(bundle, "pathForResource:ofType:", str("AppIcon"), str("icns"))
+	if iconPath != 0 {
+		icon := send(send(class("NSImage"), "alloc"), "initWithContentsOfFile:", iconPath)
+		send(image, "setImage:", icon)
+		send(icon, "release")
+	}
 	label("Kufar Apple Bot", 101, 367, 328, 30, 23, 0.35, "label")
 	label("Мониторинг объявлений", 102, 346, 322, 21, 13, 0, "secondaryLabel")
 	label("v"+version, 422, 359, 73, 23, 12, 0, "secondaryLabel")

@@ -1,6 +1,7 @@
 """Install the native package in a throwaway account directory. Never use live credentials."""
 import os, platform, sqlite3, subprocess, sys, tempfile, zipfile
 from pathlib import Path
+from urllib.parse import quote
 from test_release import DIST, VERSION
 
 win = sys.platform == 'win32'
@@ -45,6 +46,27 @@ with tempfile.TemporaryDirectory(prefix='Kufar проверка 测试 ') as fol
     finally:
         guard.close()
     install();run(check,root)
+    if win:
+        # Reproduce the transient directory lock seen on hosted Windows ARM64.
+        preload = '''
+            import fs from 'node:fs';
+            import { syncBuiltinESMExports } from 'node:module';
+            import { basename } from 'node:path';
+            const rename = fs.renameSync;
+            let blocked = true;
+            fs.renameSync = (src, dest) => {
+              if (blocked && basename(src).startsWith('.install-') && basename(dest)==='app') {
+                blocked = false;
+                console.log('LOCK_INJECTED');
+                throw Object.assign(new Error('temporary sharing violation'), {code:'EPERM'});
+              }
+              return rename(src, dest);
+            };
+            syncBuiltinESMExports();
+        '''
+        result=run([files/'app/node.exe','--import','data:text/javascript,'+quote(preload),'install.mjs','--test-install'])
+        assert b'LOCK_INJECTED' in result
+        run(check,root)
     damaged=files/'app'/'menu.js'
     damaged.write_bytes(b'')
     install(False);run(check,root)
